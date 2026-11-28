@@ -10,7 +10,7 @@ use gs_core::spaces::problem_list::with_problem_lists;
 use gs_core::spaces::today_note::local_day;
 use gs_core::graph::graph::get_graph;
 use gs_core::session::plan_step_bar::{current_step_title, plan_position_lh};
-use gs_core::session::practice_outcomes::practice_outcomes;
+use gs_core::session::practice_outcomes::practice_outcomes_with_skipped;
 use gs_core::study::kept::{KeptSentence, kept_comebacks, kept_sentences};
 use gs_core::study::progress::{collect_answers, derive_progress, facts_by_message, facts_for_answer};
 use gs_core::study::review::review_items;
@@ -53,10 +53,14 @@ fn lesson_readout(app: &App, chat_id: &str) -> Option<Arc<Readout>> {
 	let record = app.stores.chats.get_chat(chat_id)?;
 	let messages = record["messages"].items();
 	let has_plan = !record["tree"]["nodes"].items().is_empty() && record["kind"].as_str() != Some("practice");
+	let (outcomes, skipped) = practice_outcomes_with_skipped(messages);
+	if skipped > 0 {
+		eprintln!("[progress] skipped {skipped} practice results with no time in {chat_id}");
+	}
 	let readout = Arc::new(Readout {
 		version,
 		answers: collect_answers(chat_id, messages),
-		outcomes: practice_outcomes(messages),
+		outcomes,
 		reviews: review_items(chat_id, messages),
 		kept: kept_sentences(chat_id, messages),
 		comebacks: kept_comebacks(messages),
@@ -122,7 +126,7 @@ pub fn space_reviews(app: &App, space_id: &str) -> SpaceReviews {
 }
 
 /// The space's problems (practice and study) the learner solved only with hints.
-pub fn hinted_problems(app: &App, space_id: &str) -> Vec<Json> {
+pub(crate) fn hinted_problems(app: &App, space_id: &str) -> Vec<Json> {
 	space_lessons(app, space_id)
 		.iter()
 		.filter_map(|c| lesson_readout(app, c["id"].str_or_empty()))

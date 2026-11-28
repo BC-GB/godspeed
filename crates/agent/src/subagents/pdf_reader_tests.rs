@@ -93,7 +93,7 @@ async fn the_gate_sends_an_unread_finish_back_once() {
 	assert_eq!(texts[1], "Rendered 2 page(s) at 72 DPI — the images follow below. Read them carefully (equations, diagrams, layout).");
 	assert_eq!(texts[2], "ERROR: no pages rendered (spec matched nothing?)");
 	let images = seen[2].last().unwrap();
-	assert_eq!(images["content"][0]["text"], Json::from("The rendered page(s), in order (p2, p3):"));
+	assert_eq!(images["content"][0]["text"], Json::from("PDF reference images, in order (p2, p3):"));
 	assert_eq!(images["content"].as_arr().unwrap().len(), 3);
 	assert_eq!(lines.lock()[..3], ["pdf_info: triaging", "pdf_extract: 1", "pdf_render: 2-3 @72dpi"]);
 }
