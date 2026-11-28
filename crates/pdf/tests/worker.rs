@@ -17,7 +17,7 @@ async fn clones_work_across_tasks() {
 			gs_base::tasks::spawn("test", async move {
 				let path = fixture("sample-3page.pdf");
 				// A full bounded queue reports busy. Each clone can try again when space opens.
-				tokio::time::timeout(std::time::Duration::from_secs(5), async {
+				gs_base::clock::within(5_000, async {
 					loop {
 						match pdf.pdf_shape(&path).await {
 							Err(error) if error == gs_pdf::BUSY => tokio::task::yield_now().await,
