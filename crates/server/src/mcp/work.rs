@@ -311,6 +311,15 @@ fn turn_complete_note(app: &App, woken: bool, conversation: &str, helper: bool) 
 pub fn read_work(call: &ToolCall<'_>, args: &Json) -> Json {
 	let app = call.app;
 	let work_id = args["work_id"].as_str().unwrap_or_default();
+	if args["status_only"].as_bool() == Some(true) {
+		return result(&json!({ "active": app.bridge.work_conversation(work_id).is_some() }));
+	}
+	if args["structured"].as_bool() == Some(true) {
+		return match app.bridge.full_work_view(work_id) {
+			Ok(view) => structured_work(app, view),
+			Err(error) => failure(&error),
+		};
+	}
 	if args["full"].as_bool() == Some(true) {
 		return match app.bridge.full_work_view(work_id) {
 			Ok(view) => work_result(app, &view),
@@ -327,6 +336,25 @@ pub fn read_work(call: &ToolCall<'_>, args: &Json) -> Json {
 	let mut content = header["content"].as_arr().cloned().unwrap_or_default();
 	content.extend(blocks.iter().map(|b| text_block(b)));
 	json!({ "content": content })
+}
+
+/// A program consuming a whole item needs the native roles and text boundaries intact.
+fn structured_work(app: &App, view: WorkView) -> Json {
+	let lesson = app.stores.chats.get_chat(&view.conversation);
+	let body = stringify(&json!({
+		"version": 1,
+		"workId": view.work_id,
+		"conversation": view.conversation,
+		"lessonTitle": lesson.as_ref().and_then(|chat| chat["title"].as_str()),
+		"kind": lesson.as_ref().and_then(|chat| chat["kind"].as_str()),
+		"task": view.label,
+		"instructions": view.instructions,
+		"messages": view.messages,
+		"tools": view.tools,
+		"images": view.images.unwrap_or_default(),
+	}));
+	app.bridge.set_work_pages(&view.work_id, vec![vec![body.clone()]]);
+	result(&Json::Str(body))
 }
 
 #[cfg(test)]

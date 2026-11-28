@@ -118,6 +118,14 @@
 				"full": {
 					"description": "Resend whole item instead of one page (after context compaction, or when you lack the instructions or tools it refers to).",
 					"type": "boolean"
+				},
+				"structured": {
+					"description": "Send the complete item as versioned JSON with the native instructions, messages, tool declarations and images. Intended for programmatic work clients.",
+					"type": "boolean"
+				},
+				"status_only": {
+					"description": "Report whether this exact work item is still active, without sending or resetting its pages.",
+					"type": "boolean"
 				}
 			},
 			"required": [
