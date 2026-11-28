@@ -81,7 +81,12 @@ impl Re {
 
 	/// Every match (`text.matchAll(re)`); after an empty match the search moves on one unit.
 	pub fn captures_iter(&self, text: &str) -> Vec<Caps> {
-		self.matches_in(to_utf16(text).into(), usize::MAX)
+		self.captures_up_to(text, usize::MAX)
+	}
+
+	/// Stop collecting matches when the caller's processing budget is reached.
+	pub fn captures_up_to(&self, text: &str, limit: usize) -> Vec<Caps> {
+		self.matches_in(to_utf16(text).into(), limit)
 	}
 
 	/// At most `limit` matches in order, each sharing `units`.

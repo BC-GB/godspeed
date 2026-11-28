@@ -1,7 +1,7 @@
 //! The read tool: a text file by lines (2000 lines or 50 KB at most per call, with a notice
 //! saying where to continue) or an image as an attachment the model sees.
 
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -11,12 +11,14 @@ use gs_engine::turn::tool_execute::{Image, ImageFileResult};
 use gs_json::Json;
 use gs_media::attach::normalize_image;
 
-use super::fs_shared::{MAX_OUTPUT_BYTES, format_size, is_binary_file, off_thread, output_limit, read_error, resolve_source_path};
+use super::fs_shared::{MAX_OUTPUT_BYTES, format_size, off_thread, output_limit, read_error, resolve_source_path};
 use super::protected::Protected;
 use crate::tools::fn_tool::FnTool;
 use gs_core::session::schema::{self, integer, string_min};
 
 const MAX_LINES: usize = 2000;
+const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
+const INPUT_LIMIT_MESSAGE: &str = "That file is larger than the 16 MiB limit for the read tool.";
 
 /// Pictures the model can look at, by extension. Learner files are study material, so the
 /// extension is enough.
@@ -53,14 +55,29 @@ fn read(file: &Path, offset: Option<i64>, limit: Option<i64>) -> Result<Json, St
 	let name = file.file_name().unwrap_or_default().to_string_lossy();
 	let ext = file.extension().map_or_else(String::new, |ext| format!(".{}", ext.to_string_lossy().to_ascii_lowercase()));
 	let image = is_image(&ext);
-	// The 8 KB sniff keeps a video from ever being loaded; a PDF's head may have no NUL byte,
-	// hence the extension check.
-	if !image && (ext == ".pdf" || is_binary_file(file)?) {
-		let size = std::fs::metadata(file).map_err(|e| fsx::node_error_message(&e, "stat", file))?.len();
-		let pdf_hint = if ext == ".pdf" { " For a PDF, dispatch a pdf job if you have that tool." } else { "" };
-		return Ok(Json::Str(format!("{name} is a binary file ({}), not readable as text.{pdf_hint}", format_size(size))));
+	let pdf = ext == ".pdf";
+	let metadata = std::fs::metadata(file).map_err(|e| fsx::node_error_message(&e, if pdf { "stat" } else { "open" }, file))?;
+	if !metadata.is_file() && !metadata.is_dir() {
+		return Err("Only regular files can be read.".to_owned());
 	}
-	let bytes = read_all(file)?;
+	if pdf {
+		return Ok(Json::Str(format!("{name} is a binary file ({}), not readable as text. For a PDF, dispatch a pdf job if you have that tool.", format_size(metadata.len()))));
+	}
+
+	let open = std::fs::File::open(file).map_err(|e| fsx::node_error_message(&e, "open", file))?;
+	let mut reader = BufReader::with_capacity(8192, open);
+	if !image && reader.fill_buf().map_err(|e| read_error(&e, file))?.contains(&0) {
+		return Ok(Json::Str(format!("{name} is a binary file ({}), not readable as text.", format_size(metadata.len()))));
+	}
+	if metadata.len() > MAX_INPUT_BYTES {
+		return Err(INPUT_LIMIT_MESSAGE.to_owned());
+	}
+	let mut bytes = Vec::new();
+	// A file can grow after the metadata check.
+	reader.take(MAX_INPUT_BYTES + 1).read_to_end(&mut bytes).map_err(|e| read_error(&e, file))?;
+	if bytes.len() as u64 > MAX_INPUT_BYTES {
+		return Err(INPUT_LIMIT_MESSAGE.to_owned());
+	}
 	if image {
 		// The same shrinking and re-encoding a learner's attached picture gets.
 		let picture = normalize_image(&name, &bytes)?;
@@ -70,46 +87,37 @@ fn read(file: &Path, offset: Option<i64>, limit: Option<i64>) -> Result<Json, St
 	read_text_slice(&text::from_utf8_lossy(&bytes), offset, limit).map(Json::Str)
 }
 
-/// `fs.readFile`: Err is Node's message (a read of a folder has no path in it).
-fn read_all(file: &Path) -> Result<Vec<u8>, String> {
-	let mut open = std::fs::File::open(file).map_err(|e| fsx::node_error_message(&e, "open", file))?;
-	let mut bytes = Vec::new();
-	open.read_to_end(&mut bytes).map_err(|e| read_error(&e, file))?;
-	Ok(bytes)
-}
-
 /// The lines asked for, cut at the 2000-line and 50 KB ceilings with a notice that says where
 /// to continue.
 fn read_text_slice(content: &str, offset: Option<i64>, limit: Option<i64>) -> Result<String, String> {
-	let all: Vec<&str> = content.split('\n').collect();
-	let total = all.len();
+	let lines = content.split('\n');
+	let total = lines.clone().count();
 	let start = offset.map_or(0, |o| (o - 1).max(0) as usize);
 	if start >= total {
 		return Err(format!("Offset {} is beyond end of file ({total} lines total)", offset.unwrap_or(0)));
 	}
 	// An explicit limit first (never beyond the end), then the line ceiling.
 	let end = limit.map_or(total, |l| total.min(start.saturating_add(l.max(0) as usize)));
-	let mut selected = &all[start..end];
-	let mut truncated_by = None;
-	if selected.len() > MAX_LINES {
-		selected = &selected[..MAX_LINES];
-		truncated_by = Some("lines");
+	if start == end {
+		return Ok(String::new());
 	}
-	// Then the byte ceiling: the most lines whose join fits.
-	let joined_bytes = |lines: &[&str]| lines.iter().map(|l| l.len()).sum::<usize>() + lines.len().saturating_sub(1);
-	if joined_bytes(selected) > MAX_OUTPUT_BYTES {
-		let mut keep = selected.len();
-		while keep > 0 && joined_bytes(&selected[..keep]) > MAX_OUTPUT_BYTES {
-			keep -= 1;
+	let mut window = lines.skip(start);
+	let mut truncated_by = (end - start > MAX_LINES).then_some("lines");
+	let mut selected = Vec::new();
+	let mut bytes = 0;
+	for line in window.clone().take((end - start).min(MAX_LINES)) {
+		bytes += line.len() + usize::from(!selected.is_empty());
+		if bytes > MAX_OUTPUT_BYTES {
+			truncated_by = Some("bytes");
+			break;
 		}
-		selected = &selected[..keep];
-		truncated_by = Some("bytes");
+		selected.push(line);
 	}
 	let limit_text = output_limit();
 	if selected.is_empty() {
 		// One line is over the cap by itself: show its head (cut on a UTF-8 boundary) and point
 		// past it, so the next read never repeats.
-		let line = all[start].as_bytes();
+		let line = window.next().unwrap_or_default().as_bytes();
 		let mut cut = MAX_OUTPUT_BYTES;
 		while cut > 0 && (line[cut] & 0xc0) == 0x80 {
 			cut -= 1;
@@ -137,6 +145,15 @@ fn read_text_slice(content: &str, offset: Option<i64>, limit: Option<i64>) -> Re
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::fs_tools::tests::TempDir;
+
+	#[test]
+	fn read_rejects_a_file_past_its_input_budget() {
+		let dir = TempDir::new("input-budget");
+		let path = dir.path().join("sample.png");
+		std::fs::File::create(&path).unwrap().set_len(MAX_INPUT_BYTES + 1).unwrap();
+		assert_eq!(read(&path, None, None), Err(INPUT_LIMIT_MESSAGE.to_owned()));
+	}
 
 	#[test]
 	fn a_short_file_comes_back_whole() {
@@ -145,6 +162,7 @@ mod tests {
 
 	#[test]
 	fn offset_and_limit_say_where_to_continue() {
+		assert_eq!(read_text_slice("a\nb", None, Some(0)).unwrap(), "");
 		assert_eq!(read_text_slice("a\nb\nc\nd", Some(2), Some(2)).unwrap(), "b\nc\n\n[1 more lines in file. Use offset=4 to continue.]");
 		assert_eq!(read_text_slice("a\nb", Some(3), None).unwrap_err(), "Offset 3 is beyond end of file (2 lines total)");
 	}

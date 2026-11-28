@@ -9,6 +9,7 @@ use gs_base::text::from_utf8_lossy;
 use crate::inflate::inflate_raw;
 
 pub(crate) const LOCKED: &str = "This file is password-protected. Save a copy without a password, or as PDF.";
+pub(crate) const ZIP_LIMIT: &str = "This document exceeds the archive processing limits. Save a smaller copy or export it as PDF.";
 /// Most one part may unpack to: a real document's XML is far smaller, and a tiny file that
 /// unpacks to gigabytes would stall the server.
 const MAX_PART_BYTES: usize = 64 * 1024 * 1024;
@@ -17,6 +18,7 @@ struct Entry {
 	flags: u16,
 	method: u16,
 	size: usize,
+	unpacked: usize,
 	local: usize,
 }
 
@@ -38,6 +40,10 @@ fn le32(buf: &[u8], at: usize) -> usize {
 
 impl Zip {
 	pub fn open(buf: Vec<u8>, broken: &'static str) -> Result<Zip, String> {
+		Self::open_limited(buf, broken, usize::MAX)
+	}
+
+	pub(crate) fn open_limited(buf: Vec<u8>, broken: &'static str, entry_limit: usize) -> Result<Zip, String> {
 		// Office files with a password are not zips but OLE compound files.
 		if buf.starts_with(&[0xd0, 0xcf, 0x11, 0xe0]) {
 			return Err(LOCKED.to_owned());
@@ -45,6 +51,9 @@ impl Zip {
 		let last_start = buf.len().checked_sub(22).ok_or(broken)?;
 		let eocd = (buf.len().saturating_sub(65_557)..=last_start).rev().find(|&i| buf[i..].starts_with(&[0x50, 0x4b, 0x05, 0x06])).ok_or(broken)?;
 		let count = le16(&buf, eocd + 10);
+		if count > entry_limit {
+			return Err(ZIP_LIMIT.to_owned());
+		}
 		let mut at = le32(&buf, eocd + 16);
 		let (mut names, mut entries) = (Vec::new(), HashMap::new());
 		for _ in 0..count {
@@ -53,7 +62,13 @@ impl Zip {
 			}
 			let name_len = le16(&buf, at + 28);
 			let name = from_utf8_lossy(&buf[at + 46..(at + 46 + name_len).min(buf.len())]);
-			let entry = Entry { flags: le16(&buf, at + 8) as u16, method: le16(&buf, at + 10) as u16, size: le32(&buf, at + 20), local: le32(&buf, at + 42) };
+			let entry = Entry {
+				flags: le16(&buf, at + 8) as u16,
+				method: le16(&buf, at + 10) as u16,
+				size: le32(&buf, at + 20),
+				unpacked: le32(&buf, at + 24),
+				local: le32(&buf, at + 42),
+			};
 			at += 46 + name_len + le16(&buf, at + 30) + le16(&buf, at + 32);
 			if entries.insert(name.clone(), entry).is_none() {
 				names.push(name);
@@ -72,9 +87,16 @@ impl Zip {
 
 	/// The file's bytes, or None when the archive has no such file.
 	pub fn read(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
+		self.read_limited(name, usize::MAX)
+	}
+
+	pub(crate) fn read_limited(&self, name: &str, byte_limit: usize) -> Result<Option<Vec<u8>>, String> {
 		let Some(entry) = self.entries.get(name) else { return Ok(None) };
 		if entry.flags & 1 != 0 {
 			return Err(LOCKED.to_owned());
+		}
+		if entry.unpacked > byte_limit {
+			return Err(ZIP_LIMIT.to_owned());
 		}
 		let buf = &self.buf;
 		if entry.local + 30 > buf.len() || !buf[entry.local..].starts_with(&[0x50, 0x4b, 0x03, 0x04]) {
@@ -83,14 +105,10 @@ impl Zip {
 		let start = (entry.local + 30 + le16(buf, entry.local + 26) + le16(buf, entry.local + 28)).min(buf.len());
 		let data = &buf[start..(start + entry.size).min(buf.len())];
 		match entry.method {
+			0 if data.len() > byte_limit => Err(ZIP_LIMIT.to_owned()),
 			0 => Ok(Some(data.to_vec())),
-			8 => inflate_raw(data, MAX_PART_BYTES).map(Some).ok_or_else(|| self.broken.to_owned()),
+			8 => inflate_raw(data, MAX_PART_BYTES.min(byte_limit)).map(Some).ok_or_else(|| self.broken.to_owned()),
 			_ => Err(self.broken.to_owned()),
 		}
-	}
-
-	/// `read` as UTF-8 text.
-	pub(crate) fn read_text(&self, name: &str) -> Result<Option<String>, String> {
-		Ok(self.read(name)?.map(|bytes| from_utf8_lossy(&bytes)))
 	}
 }

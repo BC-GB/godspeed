@@ -5,6 +5,10 @@ use resvg::{tiny_skia, usvg};
 
 use crate::png::provider_safe_png;
 
+const MAX_RASTER_SIDE: f64 = 4096.0;
+const MAX_RASTER_PIXELS: u64 = 8 * 1024 * 1024;
+const RASTER_LIMIT: &str = "The visual exceeds the supported rendering size.";
+
 /// The viewport an agent asked for; unset (or zero) sides come from the SVG.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RenderSvgOptions {
@@ -35,6 +39,24 @@ pub fn svg_viewport(svg: &str, opts: RenderSvgOptions) -> (f64, f64) {
 	(side(attr("width"), 900.0).ceil(), side(attr("height"), 700.0).ceil())
 }
 
+fn raster_size(width: f64, height: f64) -> Result<(u32, u32), String> {
+	let side = 1.0..=MAX_RASTER_SIDE;
+	if !side.contains(&width) || !side.contains(&height) {
+		return Err(RASTER_LIMIT.to_owned());
+	}
+	let (width, height) = (width.round() as u32, height.round() as u32);
+	if u64::from(width) * u64::from(height) > MAX_RASTER_PIXELS {
+		return Err(RASTER_LIMIT.to_owned());
+	}
+	Ok((width, height))
+}
+
+/// Check the browser fallback's viewport before starting a renderer.
+pub fn checked_svg_viewport(svg: &str, opts: RenderSvgOptions) -> Result<(u32, u32), String> {
+	let (width, height) = svg_viewport(svg, opts);
+	raster_size(width, height)
+}
+
 /// Fonts for text in the figure: the machine's, with every generic family on the first one found.
 fn font_database() -> Arc<usvg::fontdb::Database> {
 	let mut db = usvg::fontdb::Database::new();
@@ -53,7 +75,8 @@ fn font_database() -> Arc<usvg::fontdb::Database> {
 /// An SVG as a PNG on white, scaled to the viewport's width. An Err means this renderer
 /// could not draw it, and the caller falls back to a browser.
 pub fn render_svg(svg: &str, opts: RenderSvgOptions) -> Result<Vec<u8>, String> {
-	let (target_width, _) = svg_viewport(svg, opts);
+	let (target_width, target_height) = svg_viewport(svg, opts);
+	raster_size(target_width, target_height)?;
 	let options = usvg::Options {
 		font_family: String::new(),
 		font_size: 12.0,
@@ -66,11 +89,32 @@ pub fn render_svg(svg: &str, opts: RenderSvgOptions) -> Result<Vec<u8>, String> 
 
 	let size = tree.size();
 	let scale = target_width as f32 / size.width();
-	let width = (size.width() * scale).round().max(0.0) as u32;
-	let height = (size.height() * scale).round().max(0.0) as u32;
+	let (width, height) = raster_size(f64::from((size.width() * scale).round()), f64::from((size.height() * scale).round()))?;
 	let mut pixmap = tiny_skia::Pixmap::new(width, height).ok_or("zero-sized image")?;
 	pixmap.fill(tiny_skia::Color::WHITE);
 	let transform = tiny_skia::Transform::from_scale(width as f32 / size.width(), height as f32 / size.height());
 	resvg::render(&tree, transform, &mut pixmap.as_mut());
 	Ok(provider_safe_png(&pixmap.encode_png().map_err(|e| e.to_string())?))
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn raster_limits_check_edges_and_area() {
+		assert_eq!(raster_size(3840.0, 2160.0), Ok((3840, 2160)));
+		assert_eq!(raster_size(4097.0, 12.0), Err(RASTER_LIMIT.to_owned()));
+		assert_eq!(raster_size(3072.0, 3072.0), Err(RASTER_LIMIT.to_owned()));
+		assert_eq!(raster_size(f64::INFINITY, 12.0), Err(RASTER_LIMIT.to_owned()));
+	}
+
+	#[test]
+	fn accepts_a_small_figure_and_checks_its_requested_viewport() {
+		let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="16"><rect width="24" height="16"/></svg>"#;
+		assert!(render_svg(svg, RenderSvgOptions::default()).is_ok());
+		let wide = RenderSvgOptions { width: Some(4097.0), height: Some(16.0) };
+		assert_eq!(checked_svg_viewport(svg, wide), Err(RASTER_LIMIT.to_owned()));
+		assert_eq!(render_svg(svg, wide), Err(RASTER_LIMIT.to_owned()));
+	}
 }

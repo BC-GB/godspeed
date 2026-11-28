@@ -17,8 +17,19 @@ pub(crate) fn read_failed(err: &io::Error) -> String {
 
 /// `fs.readFileSync(path)` with its error text.
 pub(crate) fn read_file(path: &Path) -> Result<Vec<u8>, String> {
+	read_file_limited(path, u64::MAX - 1, "The file is too large.")
+}
+
+pub(crate) fn read_file_limited(path: &Path, limit: u64, limit_error: &str) -> Result<Vec<u8>, String> {
+	let file = std::fs::File::open(path).map_err(|e| open_failed(&e, path))?;
+	if file.metadata().map_err(|e| read_failed(&e))?.len() > limit {
+		return Err(limit_error.to_owned());
+	}
 	let mut bytes = Vec::new();
-	std::fs::File::open(path).map_err(|e| open_failed(&e, path))?.read_to_end(&mut bytes).map_err(|e| read_failed(&e))?;
+	file.take(limit + 1).read_to_end(&mut bytes).map_err(|e| read_failed(&e))?;
+	if bytes.len() as u64 > limit {
+		return Err(limit_error.to_owned());
+	}
 	Ok(bytes)
 }
 

@@ -29,6 +29,7 @@ services:
       - course:/data
       - browser:/browser
       - agent:/agent
+      - agent-key:/agent-key
       - key:/key
       - request:/broker
       - control:/control
@@ -39,7 +40,7 @@ services:
       - account-key:/view-secret
   study:
     <<: *restricted
-    image: sha256:91198718e2dfef593c3e921c77d3409229ee8e6329609e90c0553de7214ebb22
+    image: sha256:21cdd19f967f4546c626e50cbfbf05edb190cd01bafc7ca36291f8248bad2652
     network_mode: none
     init: true
     pids_limit: 96
@@ -51,7 +52,7 @@ services:
       - browser:/browser
       - agent:/agent
     healthcheck:
-      test: [CMD, node, -e, "const fs=require('node:fs'); for(const p of ['/browser/http.sock','/agent/http.sock','/agent/token']) fs.statSync(p); fetch('http://127.0.0.1:3000/api/boot').then(r=>process.exit(r.ok?0:1))"]
+      test: [CMD, node, -e, "const fs=require('node:fs'); for(const p of ['/browser/http.sock','/agent/http.sock']) if(!fs.statSync(p).isSocket())process.exit(1); fetch('http://127.0.0.1:3000/api/boot').then(r=>process.exit(r.ok?0:1))"]
       interval: 1s
       timeout: 2s
       retries: 24
@@ -117,12 +118,13 @@ services:
     environment: &tutor-env
       GODSPEED_WORK_SOCKET: /agent/http.sock
       GODSPEED_BROKER_SOCKET: /broker/request.sock
-      GODSPEED_TOKEN_FILE: /agent/token
+      GODSPEED_TOKEN_FILE: /agent-key/token
       GODSPEED_TEACHER_MODEL: "${GODSPEED_TEACHER_MODEL:-}"
     volumes:
       - ./tutor/entry.mjs:/worker/entry.mjs:ro
       - ./tutor/worker.mjs:/worker/worker.mjs:ro
       - agent:/agent:ro
+      - agent-key:/agent-key:ro
       - request:/broker:ro
   helper:
     <<: *tutor
@@ -170,6 +172,7 @@ volumes:
   course:
   browser:
   agent:
+  agent-key:
   key:
   request:
   control:

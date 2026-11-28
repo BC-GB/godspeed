@@ -12,7 +12,7 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use gs_json::Json;
 use gs_media::png::provider_safe_png;
-use gs_media::svg::{RenderSvgOptions, render_svg, svg_viewport};
+use gs_media::svg::{RenderSvgOptions, checked_svg_viewport, render_svg};
 use gs_pdf::{Pdf, RenderedPdfPage};
 use gs_shell_rpc::{DemoResult, ShellLink};
 
@@ -88,13 +88,13 @@ impl HeadlessApi for RealHeadless {
 
 	fn render_svg<'a>(&'a self, svg: &'a str) -> BoxFuture<'a, Result<Vec<u8>, String>> {
 		Box::pin(async move {
+			let (width, height) = checked_svg_viewport(svg, RenderSvgOptions::default())?;
 			// Font loading and drawing are slow CPU work: off the async threads.
 			let owned = svg.to_owned();
 			if let Ok(Ok(png)) = gs_base::tasks::spawn_blocking("headless", move || render_svg(&owned, RenderSvgOptions::default())).await {
 				return Ok(png);
 			}
-			let (width, height) = svg_viewport(svg, RenderSvgOptions::default());
-			let png = self.browser()?.svg(svg, width as u32, height as u32).await?;
+			let png = self.browser()?.svg(svg, width, height).await?;
 			// The browser's PNG goes to a vision model, which may refuse its split chunks.
 			Ok(provider_safe_png(&gs_base::base64::decode(&png)))
 		})

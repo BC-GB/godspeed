@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { setTimeout as pause } from "node:timers/promises";
 import { privateRelay } from "./relay.mjs";
 
@@ -9,10 +9,9 @@ const app = "/opt/godspeed";
 const home = "/tmp/godspeed-home";
 const gatewaySocket = "/browser/http.sock";
 const agentSocket = "/agent/http.sock";
-const tokenFile = "/agent/token";
-const tempToken = "/agent/token.next";
 await mkdir(home, { recursive: true });
-for (const path of [gatewaySocket, agentSocket, tokenFile, tempToken]) await rm(path, { force: true });
+// Old releases wrote the tutor credential beside the socket.
+for (const path of [gatewaySocket, agentSocket, "/agent/token", "/agent/token.next"]) await rm(path, { force: true });
 
 const server = spawn(app + "/godspeed-server", {
 	cwd: app,
@@ -37,20 +36,20 @@ server.once("exit", (status) => {
 });
 
 try {
-	let token;
+	let ready = false;
 	for (let attempt = 0; attempt < 40 && !stopping; attempt++) {
 		try {
-			const response = await fetch("http://127.0.0.1:3000/api/mcp-access", { signal: AbortSignal.timeout(1000) });
-			if (response.ok) token = (await response.json()).token;
-			else await response.body?.cancel();
+			const response = await fetch("http://127.0.0.1:3000/api/boot", { signal: AbortSignal.timeout(1000) });
+			ready = response.ok;
+			await response.body?.cancel();
 		} catch {
 			// The HTTP server is still starting.
 		}
-		if (typeof token === "string" && token.length >= 32) break;
+		if (ready) break;
 		await pause(250);
 	}
 	if (stopping) await once(server, "exit");
-	if (typeof token !== "string" || token.length < 32) throw new Error("Godspeed did not provide a native connection token.");
+	if (!ready) throw new Error("Godspeed did not finish starting.");
 
 	const setup = "http://127.0.0.1:3000/api/vault";
 	const current = await fetch(setup, { signal: AbortSignal.timeout(5000) });
@@ -66,8 +65,6 @@ try {
 		await saved.body?.cancel();
 	}
 
-	await writeFile(tempToken, token, { flag: "wx", mode: 0o600 });
-	await rename(tempToken, tokenFile);
 	for (const path of [gatewaySocket, agentSocket]) {
 		const relay = privateRelay(path);
 		relays.push(relay);
