@@ -31,6 +31,7 @@ struct State {
 	/// Sign-ins waiting to end, by login id.
 	logins: Pending<String, ()>,
 	trouble: Trouble,
+	broker: bool,
 }
 
 /// A ChatGPT sign-in started in godspeed's own Codex folder: the learner finishes it on `url`.
@@ -64,8 +65,8 @@ struct Turn {
 impl Connection {
 	/// Starts talking to an app-server on `started`'s pipes and waits for its handshake. A refused
 	/// sign-in is told to `trouble`.
-	pub async fn start(started: Started, trouble: Trouble) -> Result<Arc<Connection>, String> {
-		let state = Arc::new(State { rpc: Rpc::new(pipes::writer(LABEL, started.writer)), threads: Mutex::new(HashMap::new()), logins: Pending::new(), trouble });
+	pub async fn start(started: Started, trouble: Trouble, broker: bool) -> Result<Arc<Connection>, String> {
+		let state = Arc::new(State { rpc: Rpc::new(pipes::writer(LABEL, started.writer)), threads: Mutex::new(HashMap::new()), logins: Pending::new(), trouble, broker });
 		let (reading, ending) = (state.clone(), state.clone());
 		let reader = pipes::serve(LABEL, started.reader, started.process, move |line| reading.take(&line), move |why| ending.end(why));
 		let connection = Arc::new(Connection { state, reader });
@@ -282,7 +283,11 @@ impl State {
 					if reply.ends_turn {
 						thread.turn.lock().ending.push((call_id, tool));
 					}
-					state.rpc.respond(id, wire::tool_result(&reply));
+					let mut result = wire::tool_result(&reply);
+					if state.broker && reply.ends_turn {
+						result.set("godspeedEndsTurn", true);
+					}
+					state.rpc.respond(id, result);
 				});
 			}
 			ServerRequest::Approval { ask, form, .. } => {

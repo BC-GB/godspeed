@@ -61,6 +61,9 @@ fn watched(app: &Arc<App>, runtime: Runtime) -> Arc<Runtime> {
 
 #[cfg(not(any(test, feature = "stand-in")))]
 fn start(app: &App, agent: FolderAgent, own: Option<String>) -> Runtime {
+	if let Some(path) = std::env::var_os("GODSPEED_SESSION_SOCKET") {
+		return Runtime::broker_socket(path.into());
+	}
 	let env = app.agents.env.clone();
 	match agent {
 		FolderAgent::Claude => Runtime::claude(env, app.paths.resources.join("agent").join("claude-helper.mjs"), own),

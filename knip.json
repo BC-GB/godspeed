@@ -5,6 +5,7 @@
 		"crates/runtime/src/claude/claude-helper.mjs",
 		"tests/**/*.test.{ts,tsx}",
 		"tests/perf/*.{ts,tsx}",
+		"deploy/isolated/tutor/*.test.mjs",
 		// Compose starts these files inside the deployment containers.
 		"deploy/isolated/account.mjs",
 		"deploy/isolated/admission.mjs",

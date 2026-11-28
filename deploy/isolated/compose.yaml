@@ -28,8 +28,7 @@ services:
       - ./prepare.mjs:/setup/prepare.mjs:ro
       - course:/data
       - browser:/browser
-      - agent:/agent
-      - agent-key:/agent-key
+      - session:/session
       - request:/broker
       - control:/control
       - ledger:/state
@@ -48,9 +47,9 @@ services:
       - ./browser/study.mjs:/opt/godspeed/study.mjs:ro
       - course:/data
       - browser:/browser
-      - agent:/agent
+      - session:/session:ro
     healthcheck:
-      test: [CMD, node, -e, "const fs=require('node:fs'); for(const p of ['/browser/http.sock','/agent/http.sock']) if(!fs.statSync(p).isSocket())process.exit(1); fetch('http://127.0.0.1:3000/api/boot').then(r=>process.exit(r.ok?0:1))"]
+      test: [CMD, node, -e, "const fs=require('node:fs'); if(!fs.statSync('/browser/http.sock').isSocket())process.exit(1); fetch('http://127.0.0.1:3000/api/boot').then(r=>process.exit(r.ok?0:1))"]
       interval: 1s
       timeout: 2s
       retries: 24
@@ -99,7 +98,7 @@ services:
       interval: 1s
       timeout: 2s
       retries: 24
-  teacher: &tutor
+  tutor:
     <<: *restricted
     profiles: [tutor]
     image: sha256:8af5de641df407936348805176d46b7bc5a1f935d7683b457f7ecf38db091cdd
@@ -114,22 +113,14 @@ services:
     depends_on:
       study: {condition: service_healthy}
       broker: {condition: service_healthy}
-    environment: &tutor-env
-      GODSPEED_WORK_SOCKET: /agent/http.sock
-      GODSPEED_BROKER_SOCKET: /broker/request.sock
-      GODSPEED_TOKEN_FILE: /agent-key/token
+    environment:
       GODSPEED_TEACHER_MODEL: "${GODSPEED_TEACHER_MODEL:-}"
     volumes:
       - ./tutor/entry.mjs:/worker/entry.mjs:ro
       - ./tutor/worker.mjs:/worker/worker.mjs:ro
-      - agent:/agent:ro
-      - agent-key:/agent-key:ro
+      - ./tutor/session-peer.mjs:/worker/session-peer.mjs:ro
+      - session:/session
       - request:/broker:ro
-  helper:
-    <<: *tutor
-    environment:
-      <<: *tutor-env
-      GODSPEED_TEACHER_ROLE: helper
   admission:
     <<: *restricted
     profiles: [admission]
@@ -169,8 +160,7 @@ services:
 volumes:
   course:
   browser:
-  agent:
-  agent-key:
+  session:
   request:
   control:
   ledger:

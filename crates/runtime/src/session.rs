@@ -45,6 +45,7 @@ pub struct SessionSpec {
 
 /// `own_command` is the learner's own start command for the agent, if they set one.
 enum Start {
+	BrokerSocket(PathBuf),
 	Codex { env: Arc<AgentEnv>, home: PathBuf, own_command: Option<String> },
 	Claude { env: Arc<AgentEnv>, helper: PathBuf, own_command: Option<String> },
 	/// Pipes made by the caller: tests and the fake agent.
@@ -100,6 +101,15 @@ impl Runtime {
 		Runtime { agent: FolderAgent::Codex, start: Start::Codex { env, home, own_command }, connection: Mutex::new(None), trouble: Trouble::default() }
 	}
 
+	/// Connects to the isolated subscription session peer without launching a native agent.
+	pub fn broker_socket(path: PathBuf) -> Runtime {
+		Runtime { agent: FolderAgent::Codex, start: Start::BrokerSocket(path), connection: Mutex::new(None), trouble: Trouble::default() }
+	}
+
+	pub(crate) fn uses_broker(&self) -> bool {
+		matches!(self.start, Start::BrokerSocket(_))
+	}
+
 	/// `helper` is the bundled `claude-helper.mjs`; `own_command` is the learner's own command
 	/// for Claude Code, if they set one.
 	pub fn claude(env: Arc<AgentEnv>, helper: PathBuf, own_command: Option<String>) -> Runtime {
@@ -118,6 +128,7 @@ impl Runtime {
 	pub(crate) fn env(&self) -> Option<&AgentEnv> {
 		match &self.start {
 			Start::Codex { env, .. } | Start::Claude { env, .. } => Some(env),
+			Start::BrokerSocket(_) => None,
 			#[cfg(any(test, feature = "fake"))]
 			Start::Pipes(_) => None,
 		}
@@ -126,6 +137,7 @@ impl Runtime {
 	pub(crate) fn own_command(&self) -> Option<&str> {
 		match &self.start {
 			Start::Codex { own_command, .. } | Start::Claude { own_command, .. } => own_command.as_deref(),
+			Start::BrokerSocket(_) => None,
 			#[cfg(any(test, feature = "fake"))]
 			Start::Pipes(_) => None,
 		}
@@ -193,6 +205,26 @@ impl Runtime {
 
 	async fn connect(&self) -> Result<Connection, String> {
 		match &self.start {
+			Start::BrokerSocket(path) => {
+				#[cfg(unix)]
+				{
+					tokio::select! {
+						connection = async {
+							let socket = tokio::net::UnixStream::connect(path).await.map_err(|_| "The isolated tutor is unavailable.".to_owned())?;
+							let (reader, writer) = socket.into_split();
+							let started = Started { reader: Box::new(reader), writer: Box::new(writer), process: None };
+							let connection = CodexConnection::start(started, self.trouble.clone(), true).await?;
+							Ok(Connection::Codex(connection))
+						} => connection,
+						_ = gs_base::clock::sleep(5_000) => Err("The isolated tutor did not finish connecting.".to_owned()),
+					}
+				}
+				#[cfg(not(unix))]
+				{
+					let _ = path;
+					Err("The isolated tutor requires Unix sockets.".to_owned())
+				}
+			}
 			Start::Codex { env, home, own_command } => {
 				let launch = match own_command {
 					Some(command) => Launch::shell(&format!("{command} {}", APP_SERVER.join(" "))),
@@ -204,7 +236,7 @@ impl Runtime {
 				};
 				std::fs::create_dir_all(home).map_err(|err| format!("cannot make godspeed's Codex folder {}: {err}", home.display()))?;
 				let started = spawn("codex app-server", &launch, &codex_vars(env.vars().await, home))?;
-				Ok(Connection::Codex(CodexConnection::start(started, self.trouble.clone()).await?))
+				Ok(Connection::Codex(CodexConnection::start(started, self.trouble.clone(), false).await?))
 			}
 			Start::Claude { env, helper, own_command } => {
 				let program = match own_command {
@@ -218,7 +250,7 @@ impl Runtime {
 			}
 			#[cfg(any(test, feature = "fake"))]
 			Start::Pipes(start) => Ok(match self.agent {
-				FolderAgent::Codex => Connection::Codex(CodexConnection::start(start(), self.trouble.clone()).await?),
+				FolderAgent::Codex => Connection::Codex(CodexConnection::start(start(), self.trouble.clone(), false).await?),
 				FolderAgent::Claude => Connection::Claude(ClaudeConnection::start(start(), ClaudeProgram::Path("claude".to_owned()), self.trouble.clone())),
 			}),
 		}

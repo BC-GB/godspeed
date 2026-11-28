@@ -1,7 +1,7 @@
-import { chmodSync, chownSync, closeSync, constants, fchownSync, fstatSync, linkSync, openSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, closeSync, constants, fchownSync, fstatSync, linkSync, openSync, readSync, rmSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 
-for (const dir of ["/data", "/browser", "/agent", "/agent-key", "/broker", "/control", "/state", "/subscription", "/policy", "/egress"]) {
+for (const dir of ["/data", "/browser", "/session", "/broker", "/control", "/state", "/subscription", "/policy", "/egress"]) {
 	chmodSync(dir, 0o700);
 	chownSync(dir, 1000, 1000);
 }
@@ -42,4 +42,4 @@ function nativeKey(path) {
 	}
 }
 
-writeKey("/agent-key/token", nativeKey("/data/mcp-token"), renameSync);
+nativeKey("/data/mcp-token");

@@ -193,6 +193,17 @@ impl Runtime {
 		let deadline = Deadline(clock::now_ms() + CHECK_MS);
 		let agent = self.agent();
 		let own_command = self.own_command().is_some();
+		if self.uses_broker() {
+			let outcome = match self.connection().await {
+				Ok(_) => Outcome::Passed,
+				Err(reason) => Outcome::Failed(Problem::Failed(reason)),
+			};
+			let rows = checks_of(agent, false)
+				.iter()
+				.map(|check| row(*check, if *check == Check::Installed { outcome.clone() } else { Outcome::Unchecked }, None))
+				.collect();
+			return AgentHealth { agent, own_command: false, rows, helper_missing: false };
+		}
 		let Some(env) = self.env() else {
 			// The fake agent is always ready.
 			let rows = checks_of(agent, own_command).iter().map(|check| row(*check, Outcome::Passed, None)).collect();

@@ -75,7 +75,7 @@ switch ($Action) {
 }
 
 $services = @('view','broker')
-if ($Model) { $services += @('teacher','helper') }
+if ($Model) { $services += @('tutor') }
 if ($AccountSetup) { $services += @('account') }
 $names = @('GODSPEED_TEACHER_MODEL','LH_AUTH_IPV4','LH_API_IPV4','COMPOSE_DISABLE_ENV_FILE')
 $previous = @{}

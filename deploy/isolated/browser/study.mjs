@@ -1,21 +1,19 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, readFile, rm } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { setTimeout as pause } from "node:timers/promises";
-import { agentRelay, privateRelay } from "./relay.mjs";
+import { privateRelay } from "./relay.mjs";
 
 process.umask(0o077);
 const app = "/opt/godspeed";
 const home = "/tmp/godspeed-home";
 const gatewaySocket = "/browser/http.sock";
-const agentSocket = "/agent/http.sock";
 await mkdir(home, { recursive: true });
-// Old releases wrote the tutor credential beside the socket.
-for (const path of [gatewaySocket, agentSocket, "/agent/token", "/agent/token.next"]) await rm(path, { force: true });
+await rm(gatewaySocket, { force: true });
 
 const server = spawn(app + "/godspeed-server", {
 	cwd: app,
-	env: { PATH: process.env.PATH, HOME: home, LH_DATA_DIR: "/data", PORT: "3000", TOKIO_WORKER_THREADS: "4" },
+	env: { PATH: process.env.PATH, HOME: home, LH_DATA_DIR: "/data", GODSPEED_SESSION_SOCKET: "/session/runtime.sock", PORT: "3000", TOKIO_WORKER_THREADS: "4" },
 	stdio: ["pipe", "ignore", "inherit"],
 });
 const relays = [];
@@ -68,10 +66,6 @@ try {
 	const browser = privateRelay(gatewaySocket);
 	relays.push(browser);
 	await once(browser, "listening");
-	const token = (await readFile("/data/mcp-token", "utf8")).trim();
-	const tutor = agentRelay(agentSocket, token);
-	relays.push(tutor);
-	await once(tutor, "listening");
 	console.log("Godspeed study and private relays are ready.");
 } catch (error) {
 	console.error("Godspeed preview startup failed.", error.message);
