@@ -20,6 +20,31 @@ function Invoke-Compose {
     & $docker --context desktop-linux @compose @args
     if ($LASTEXITCODE -ne 0) { throw "Godspeed step failed ($($args[0])). Check that Docker Desktop is running." }
 }
+function Test-PublicIPv4([string] $Value) {
+    $ip = $null
+    if (-not $Value -or -not [Net.IPAddress]::TryParse($Value, [ref] $ip) -or
+        $ip.AddressFamily -ne 'InterNetwork' -or $ip.ToString() -cne $Value) { return $false }
+    $bytes = $ip.GetAddressBytes()
+    [uint64] $number = ([uint64]$bytes[0] -shl 24) -bor ([uint64]$bytes[1] -shl 16) -bor
+        ([uint64]$bytes[2] -shl 8) -bor [uint64]$bytes[3]
+    # IANA special-purpose and non-unicast ranges are never provider endpoints.
+    $blocked = @(
+        @('0.0.0.0',8), @('10.0.0.0',8), @('100.64.0.0',10), @('127.0.0.0',8),
+        @('169.254.0.0',16), @('172.16.0.0',12), @('192.0.0.0',24), @('192.0.2.0',24),
+        @('192.31.196.0',24), @('192.52.193.0',24), @('192.88.99.0',24), @('192.168.0.0',16),
+        @('192.175.48.0',24), @('198.18.0.0',15), @('198.51.100.0',24), @('203.0.113.0',24),
+        @('224.0.0.0',4), @('240.0.0.0',4)
+    )
+    foreach ($range in $blocked) {
+        $base = [Net.IPAddress]::Parse($range[0]).GetAddressBytes()
+        [uint64] $first = ([uint64]$base[0] -shl 24) -bor ([uint64]$base[1] -shl 16) -bor
+            ([uint64]$base[2] -shl 8) -bor [uint64]$base[3]
+        [int] $prefix = $range[1]
+        [uint64] $mask = if ($prefix -eq 0) { 0 } else { (0xffffffffL -shl (32 - $prefix)) -band 0xffffffffL }
+        if (($number -band $mask) -eq ($first -band $mask)) { return $false }
+    }
+    return $true
+}
 function Read-Key([string] $Service, [string] $Path) {
     $key = Invoke-Compose exec -T $Service cat $Path
     if ($key -cnotmatch '^[a-f0-9]{64}$') { throw 'The private access key is unavailable.' }
@@ -61,10 +86,8 @@ try {
     $env:GODSPEED_TEACHER_MODEL = $Model
     if ($provider) {
         foreach ($pin in @($AuthIPv4, $ApiIPv4)) {
-            $ip = $null
-            if (-not $pin -or -not [Net.IPAddress]::TryParse($pin, [ref] $ip) -or
-                $ip.AddressFamily -ne 'InterNetwork' -or $ip.ToString() -cne $pin -or [Net.IPAddress]::IsLoopback($ip)) {
-                throw 'Both verified provider IPv4 addresses are required.'
+            if (-not (Test-PublicIPv4 $pin)) {
+                throw 'Both verified provider IPv4 addresses must be globally routable.'
             }
         }
         $env:LH_AUTH_IPV4 = $AuthIPv4
