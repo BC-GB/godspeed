@@ -75,7 +75,7 @@ struct WorkItem {
 	pages: Vec<Vec<String>>,
 	/// Pages not read yet; a reply waits until none are left.
 	unread: BTreeSet<usize>,
-	reply: Option<oneshot::Sender<Json>>,
+	reply: Option<oneshot::Sender<Result<Json, String>>>,
 }
 
 #[derive(Default)]

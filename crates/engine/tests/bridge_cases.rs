@@ -52,6 +52,28 @@ async fn a_waiting_agent_takes_new_work_at_once() {
 }
 
 #[tokio::test]
+async fn only_the_current_holder_can_finish_failed_work_and_new_work_still_runs() {
+	let bridge = Bridge::new(&Events::new(), Arc::new(Marks::default()));
+	let call = park(&bridge, vec![user("First answer")], "chat_l1", &Abort::new());
+	let failed = bridge.wait_for_work(1_000, agent_a()).await.unwrap();
+	assert!(bridge.fail_work(&failed.work_id, "helper-1", "No reply.").is_err());
+	assert_eq!(bridge.pending_work_count(), 1);
+	assert!(bridge.fail_work(&failed.work_id, "agent-A", "No reply.").unwrap());
+	let message = call.await.unwrap();
+	assert_eq!(message["stopReason"].as_str(), Some("error"));
+	assert_eq!(message["errorMessage"].as_str(), Some("No reply."));
+	assert_eq!(message["content"], json!([]));
+	assert!(!bridge.fail_work(&failed.work_id, "agent-A", "No reply.").unwrap());
+	assert_eq!(bridge.pending_work_count(), 0);
+
+	let next = park(&bridge, vec![user("Next answer")], "chat_l1", &Abort::new());
+	let view = bridge.wait_for_work(1_000, agent_a()).await.unwrap();
+	assert_ne!(view.work_id, failed.work_id);
+	bridge.respond_to_work(&view.work_id, reply("Continue here."), 0).unwrap();
+	assert_eq!(next.await.unwrap()["stopReason"].as_str(), Some("stop"));
+}
+
+#[tokio::test]
 async fn a_restarted_server_sends_only_what_the_agent_has_not_seen() {
 	let events = Events::new();
 	let marks = Arc::new(Marks::default());

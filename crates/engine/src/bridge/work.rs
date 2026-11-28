@@ -317,10 +317,26 @@ impl Bridge {
 		drop(s);
 		self.emit(EventKind::AgentChanged);
 		if let Some(tx) = item.reply.take() {
-			let _ = tx.send(message);
+			let _ = tx.send(Ok(message));
 		}
 		// The TS leaves out an empty agent id.
 		Ok(Answered { conversation: item.conversation, agent: item.agent.filter(|a| !a.is_empty()) })
+	}
+
+	/// Finishes a failed model request without accepting a tutor reply or releasing it for replay.
+	pub fn fail_work(&self, work_id: &str, agent: &str, message: &str) -> Result<bool, String> {
+		let mut s = self.0.state.lock();
+		let Some(i) = open_item(&s, work_id) else { return Ok(false) };
+		if s.items[i].claimed_at.is_none() || s.items[i].agent.as_deref() != Some(agent) {
+			return Err("Only the agent holding the current work item can report its failure.".to_owned());
+		}
+		let mut item = s.items.remove(i);
+		drop(s);
+		self.emit(EventKind::AgentChanged);
+		if let Some(tx) = item.reply.take() {
+			let _ = tx.send(Err(message.to_owned()));
+		}
+		Ok(true)
 	}
 
 	/// The conversation of an open work item.

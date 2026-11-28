@@ -53,6 +53,16 @@
 					"description": "Your message (markdown).",
 					"type": "string"
 				},
+				"failed": {
+					"description": "For a client reporting that its model request failed. Supply no text or tool calls.",
+					"type": "string",
+					"enum": [
+						"context_limit",
+						"attachment",
+						"subscription",
+						"provider"
+					]
+				},
 				"tool_calls": {
 					"description": "Tool calls, run in order. Only tools listed in the work item.",
 					"type": "array",

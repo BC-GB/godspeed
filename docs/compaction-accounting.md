@@ -35,7 +35,7 @@ The threshold measures the lesson's transcript only (`lesson_tokens`): the messa
 
 1. Past the summarize point the server cuts the record at once and writes its own short version of the dropped part (`local_summary`), at the turn-start gate and when a turn settles, never during a live run.
 2. The compaction marker is written right away with that version. A turn that starts now goes ahead on it.
-3. After 5 quiet minutes the outside agent writes the real summary, replacing the marker's text in place.
+3. After 5 quiet minutes the outside agent writes the summary, replacing the marker's text in place. A large transcript span is summarized in bounded parts. Each part carries the earlier summary forward with the original plan. The local summary stays available until all parts finish.
 
 A cut that drops no active history adds no marker. A cut that can't move past the previous kept boundary (the kept tail alone is over the threshold) adds none either, and says so in the log once for that boundary. Full history always stays in the record. The model sees the summary, then every message from the cut onward.
 

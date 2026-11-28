@@ -26,7 +26,7 @@ pub fn agent_model() -> Json {
 impl Respond for Bridge {
 	fn respond(&self, request: Request) -> Option<BoxFuture<'static, Result<Json, String>>> {
 		let bridge = self.clone();
-		Some(Box::pin(async move { Ok(bridge.await_agent(request.messages, request.session_id, request.abort).await) }))
+		Some(Box::pin(async move { bridge.await_agent(request.messages, request.session_id, request.abort).await }))
 	}
 }
 
@@ -37,7 +37,7 @@ impl Bridge {
 	}
 
 	/// Parks one request and waits for the agent's reply (or an abort).
-	async fn await_agent(&self, context: Vec<Json>, session_id: Option<String>, abort: Abort) -> Json {
+	async fn await_agent(&self, context: Vec<Json>, session_id: Option<String>, abort: Abort) -> Result<Json, String> {
 		let id = ids::uuid_head("work", 12);
 		let conversation = session_id.clone().unwrap_or_else(|| id.clone());
 		let background = is_background(&conversation);
@@ -45,7 +45,7 @@ impl Bridge {
 			if background {
 				self.emit(EventKind::ActivityChanged);
 			}
-			return empty_reply();
+			return Ok(empty_reply());
 		}
 		let (tx, rx) = oneshot::channel();
 		let asked = {
@@ -93,7 +93,7 @@ impl Bridge {
 		// A caller that drops this wait (a select or timeout around the model call) must not
 		// leave behind an item whose answer nobody receives.
 		let _parked = Parked { bridge: self, id: &id, conversation: &conversation };
-		rx.await.unwrap_or_else(|_| empty_reply())
+		rx.await.unwrap_or_else(|_| Ok(empty_reply()))
 	}
 
 	/// Takes an unanswered request out of the queue (an answered one is gone already).

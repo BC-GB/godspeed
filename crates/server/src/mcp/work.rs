@@ -224,6 +224,25 @@ impl Drop for Release<'_> {
 
 pub async fn respond(call: &ToolCall<'_>, args: &Json) -> Json {
 	let app = call.app;
+	let work_id = args["work_id"].as_str().unwrap_or_default();
+	if let Some(reason) = args["failed"].as_str() {
+		if args.get("text").is_some() || args.get("tool_calls").is_some() {
+			return failure("A work failure cannot include reply text or tool calls.");
+		}
+		let Some(agent) = call.agent().filter(|agent| !agent.is_empty()) else { return failure("A work failure needs the agent's session id.") };
+		let message = match reason {
+			"context_limit" => "This tutor request exceeds the 1 MiB limit. Try a shorter message or smaller attachments in this lesson.",
+			"attachment" => "The tutor could not prepare an attachment. Try a smaller or different file.",
+			"subscription" => "The tutor could not use the ChatGPT plan. Check the study account connection and try again.",
+			"provider" => "The tutor could not finish this reply. You can try again in this lesson.",
+			_ => return failure("Unknown work failure."),
+		};
+		return match app.bridge.fail_work(work_id, &agent, message) {
+			Ok(true) => result(&json!({ "status": "work_failed" })),
+			Ok(false) => result(&json!({ "status": "cancelled" })),
+			Err(error) => failure(&error),
+		};
+	}
 	let follow_up_ms = (args["wait_seconds"].as_f64().unwrap_or(RESPOND_DEFAULT_WAIT_S) * 1000.0) as i64;
 	let tool_calls = args["tool_calls"].items().iter().map(|c| ReplyCall { name: c["name"].as_str().unwrap_or_default().to_owned(), arguments: c["arguments"].clone() });
 	// Checked before it is stored, so the stored text and the seen-mark fingerprint agree.
@@ -232,7 +251,6 @@ pub async fn respond(call: &ToolCall<'_>, args: &Json) -> Json {
 	let text = checked.map(|c| c.text);
 	let with_removed = |note: String| if removed_marks.is_empty() { note } else { format!("{removed_marks} {note}") };
 	let reply = AgentReply { text, tool_calls: tool_calls.collect() };
-	let work_id = args["work_id"].as_str().unwrap_or_default();
 	// A Study reply's words are checked before it is stored; one sent back is never stored.
 	if let Some(refusal) = app.bridge.work_conversation(work_id).and_then(|chat| reply_refusal(app, &chat, reply.text.as_deref(), &reply.tool_calls)) {
 		return failure(&with_removed(refusal));

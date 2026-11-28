@@ -24,7 +24,7 @@ use gs_core::session::compaction::{
 	serialize_for_summary,
 };
 use gs_engine::turn::faux::Engine;
-use gs_json::{Json, json};
+use gs_json::{Json, json, stringify};
 
 use super::turn_liveness::is_turn_running;
 use crate::App;
@@ -34,6 +34,10 @@ const SUMMARIZER_SYSTEM_PROMPT: &str = "You are the session-compaction summarize
 
 /// How long a chat sits quiet before its model writes the real summary.
 const REFINE_QUIET_MS: i64 = 5 * 60_000;
+
+/// Leave room for the model settings and the broker's request envelope.
+const SUMMARY_WIRE_LIMIT: usize = 896 * 1024;
+const MAX_SUMMARY_PARTS: usize = 8;
 
 /// What a compaction needs from its host (the chat handler builds it per chat).
 #[derive(Clone)]
@@ -164,29 +168,103 @@ pub async fn refine(app: &Arc<App>, deps: &CompactionDeps, chat_id: &str) {
 	let Some(marker) = active_compaction_of(messages).filter(|m| m["details"]["local"].truthy()).cloned() else { return };
 	let Some(covered) = compaction_span(messages, &marker) else { return };
 	let span_text = serialize_for_summary(covered.span);
-	let full_span = match covered.prior_summary.filter(|prior| !prior.is_empty()) {
-		Some(prior) => format!("[SYSTEM NOTE — prior compaction summary, still authoritative where not superseded]\n{prior}\n\n{span_text}"),
-		None => span_text,
-	};
 	let tree = record.get("tree").filter(|t| !t.is_null());
-	let prompt = build_compaction_prompt(&full_span, plan_tree_to_text(tree, messages).as_deref());
+	let plan = plan_tree_to_text(tree, messages);
 	if !app.turns.refining.lock().insert(chat_id.to_owned()) {
 		return;
 	}
 	let _refining = Refining { app, chat_id };
-	if let Err(err) = summarize_and_replace(app, deps, chat_id, &prompt, &marker).await {
+	let current = || {
+		!is_turn_running(app, chat_id)
+			&& app.stores.chats.get_chat(chat_id).is_some_and(|fresh| {
+				active_compaction_of(fresh["messages"].items()).is_some_and(|active| active["id"] == marker["id"])
+			})
+	};
+	let mut steps = Vec::new();
+	let summary = summarize_parts(app, &deps.engine, &span_text, covered.prior_summary, plan.as_deref(), current, &mut steps).await;
+	let result = (|| -> Result<(), String> {
+		if !steps.is_empty() && app.stores.chats.get_chat(chat_id).is_some() {
+			let entry = json!({ "id": ids::uuid(), "messageId": marker["id"], "at": time::iso_now(), "model": deps.model_id, "steps": steps });
+			app.stores.chats.append_turn_usage(chat_id, &entry)?;
+			app.events.emit(EventKind::RecordChanged, json!({ "chatId": chat_id }));
+		}
+		if let Some(summary) = summary? {
+			replace_summary(app, chat_id, &deps.model_id, &summary, &marker)?;
+		}
+		Ok(())
+	})();
+	if let Err(err) = result {
 		// The local version stays; the next quiet stretch tries again.
 		eprintln!("[chat {chat_id}] the lesson summary failed: {err}");
 	}
 }
 
-async fn summarize_and_replace(app: &Arc<App>, deps: &CompactionDeps, chat_id: &str, prompt: &str, marker: &Json) -> Result<(), String> {
-	let (summary, usage) = summarize(app, prompt, &deps.engine).await?;
-	let trimmed = text::trim(&summary);
-	// An empty summary is a refusal artifact.
-	if trimmed.is_empty() {
-		return Ok(());
+fn summary_prompt(span: &str, prior: Option<&str>, plan: Option<&str>) -> String {
+	match prior.filter(|prior| !prior.is_empty()) {
+		Some(prior) => {
+			let text = format!("[SYSTEM NOTE — prior compaction summary, still authoritative where not superseded]\n{prior}\n\n{span}");
+			build_compaction_prompt(&text, plan)
+		}
+		None => build_compaction_prompt(span, plan),
 	}
+}
+
+/// A work message is encoded once inside the transcript JSON and once in the provider request.
+fn summary_wire_bytes(prompt: String) -> usize {
+	stringify(&Json::from(stringify(&Json::from(prompt)))).len()
+}
+
+fn next_summary_prompt(span: &str, prior: Option<&str>, plan: Option<&str>) -> Result<(usize, String), String> {
+	let fixed = summary_wire_bytes(summary_prompt("", prior, plan));
+	let mut end = span.floor_char_boundary(span.len().min(SUMMARY_WIRE_LIMIT.saturating_sub(fixed)));
+	loop {
+		if end == 0 && !span.is_empty() {
+			return Err("The summary instructions leave no room for transcript text.".to_owned());
+		}
+		let prompt = summary_prompt(&span[..end], prior, plan);
+		if summary_wire_bytes(prompt.clone()) <= SUMMARY_WIRE_LIMIT {
+			if end < span.len()
+				&& let Some(boundary) = span[..end].rfind("\n\n[")
+				&& boundary >= end / 2
+			{
+				let end = boundary + 2;
+				return Ok((end, summary_prompt(&span[..end], prior, plan)));
+			}
+			return Ok((end, prompt));
+		}
+		if end == 0 {
+			return Err("The summary instructions exceed the request limit.".to_owned());
+		}
+		end = span.floor_char_boundary(end / 2);
+	}
+}
+
+async fn summarize_parts(
+	app: &Arc<App>, engine: &Engine, mut span: &str, mut prior: Option<String>, plan: Option<&str>,
+	current: impl Fn() -> bool, steps: &mut Vec<Json>,
+) -> Result<Option<String>, String> {
+	for _ in 0..MAX_SUMMARY_PARTS {
+		let (end, prompt) = next_summary_prompt(span, prior.as_deref(), plan)?;
+		let (summary, usage) = summarize(app, &prompt, engine).await?;
+		let summary = text::trim(&summary);
+		// An empty summary is a refusal artifact.
+		if summary.is_empty() {
+			return Ok(None);
+		}
+		steps.push(CallUsage::from_model_usage(&usage).to_json());
+		if end == span.len() {
+			return Ok(Some(summary.to_owned()));
+		}
+		if !current() {
+			return Ok(None);
+		}
+		prior = Some(summary.to_owned());
+		span = &span[end..];
+	}
+	Err("The lesson summary exceeded its background request budget.".to_owned())
+}
+
+fn replace_summary(app: &App, chat_id: &str, model: &str, summary: &str, marker: &Json) -> Result<(), String> {
 	{
 		let _guard = app.locks.lock(LockKey::Chat(chat_id));
 		// Turns and other writers save while the summary is written.
@@ -197,10 +275,10 @@ async fn summarize_and_replace(app: &Arc<App>, deps: &CompactionDeps, chat_id: &
 		}
 		let mut details = marker["details"].clone();
 		if let Some(o) = details.as_obj_mut() {
-			o.insert("model", deps.model_id.as_str());
+			o.insert("model", model);
 			o.insert("local", false);
 		}
-		let mut refined = new_compaction_marker(trimmed, &details);
+		let mut refined = new_compaction_marker(summary, &details);
 		if let Some(o) = refined.as_obj_mut() {
 			o.insert("id", marker["id"].clone());
 			o.insert("timestamp", marker["timestamp"].clone());
@@ -208,10 +286,6 @@ async fn summarize_and_replace(app: &Arc<App>, deps: &CompactionDeps, chat_id: &
 		let replaced: Vec<Json> = messages.iter().map(|m| if m["id"] == marker["id"] { refined.clone() } else { m.clone() }).collect();
 		app.stores.chats.save_messages(chat_id, &replaced)?;
 	}
-	// A real model call on the session's own engine: usage keys to the marker.
-	let step = CallUsage::from_model_usage(&usage).to_json();
-	let entry = json!({ "id": ids::uuid(), "messageId": marker["id"], "at": time::iso_now(), "model": deps.model_id, "steps": [step] });
-	app.stores.chats.append_turn_usage(chat_id, &entry)?;
 	app.events.emit(EventKind::RecordChanged, json!({ "chatId": chat_id }));
 	Ok(())
 }
@@ -222,6 +296,7 @@ async fn summarize(app: &Arc<App>, prompt: &str, engine: &Engine) -> Result<(Str
 	let sink = usage.clone();
 	let mut options = SubagentRunOptions::new(SUMMARIZER_SYSTEM_PROMPT, Json::from(prompt), 1);
 	options.engine = Some(engine.clone());
+	options.task_label = Some("Lesson summary".to_owned());
 	options.on_usage = Some(Arc::new(move |u: &Json| *sink.lock() = u.clone()));
 	let result = run_subagent(&app.bridge, Vec::new(), options).await.map_err(|err| err.to_string())?;
 	let usage = usage.lock().clone();
@@ -259,6 +334,27 @@ mod tests {
 		assert_eq!(summarize_at_tokens(&setting(90_000.0), &model(1_000_000.0)), 90_000.0);
 		assert_eq!(summarize_at_tokens(&setting(90_000.0), &model(50_000.0)), effective_threshold_tokens(Some(90_000.0), Some(50_000.0)));
 		assert_eq!(summarize_at_tokens(&json!({}), &model(1_000_000.0)), effective_threshold_tokens(None, Some(1_000_000.0)));
+	}
+
+	#[test]
+	fn summary_parts_fit_the_serialized_request_without_losing_transcript_text() {
+		let transcript = "[LEARNER] A quote \"λ\" 🧮\r\n\\\u{001f}\n\n".repeat(45_000);
+		let mut reconstructed = String::new();
+		let mut parts = 0;
+		while reconstructed.len() < transcript.len() {
+			let span = &transcript[reconstructed.len()..];
+			let (length, prompt) = next_summary_prompt(span, Some("Earlier understanding λ"), Some("Plan topic")).unwrap();
+			assert!(length > 0);
+			assert!(prompt.contains("Earlier understanding λ"));
+			assert!(prompt.contains("Plan topic"));
+			assert!(prompt.ends_with(&span[..length]));
+			assert!(summary_wire_bytes(prompt) <= SUMMARY_WIRE_LIMIT);
+			reconstructed.push_str(&span[..length]);
+			parts += 1;
+			assert!(parts <= MAX_SUMMARY_PARTS);
+		}
+		assert!(parts > 1);
+		assert_eq!(reconstructed, transcript);
 	}
 
 	fn deps(threshold_tokens: f64, script: &Arc<Scripted>) -> CompactionDeps {
