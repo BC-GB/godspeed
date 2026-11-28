@@ -1,0 +1,184 @@
+x-restricted: &restricted
+  user: "1000:1000"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pull_policy: never
+  pids_limit: 32
+  mem_limit: 128m
+
+x-firewall: &firewall
+  <<: *restricted
+  image: sha256:327cb1b2315b79bced13bf2d9b3aeea28500574bdb26e617ae31c6676297d076
+  user: "0:0"
+  cap_add: [NET_ADMIN, SETPCAP]
+  mem_limit: 64m
+  tmpfs: ["/run:rw,noexec,nosuid,nodev,size=4m"]
+
+services:
+  prepare:
+    <<: *restricted
+    profiles: [prepare]
+    image: &view sha256:1ad0d7e0c89af0eaa48b31d33d0284de85d966bf8bdf6225917caed92cb1da13
+    user: "0:0"
+    network_mode: none
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    entrypoint: [node, /setup/prepare.mjs]
+    volumes:
+      - ./prepare.mjs:/setup/prepare.mjs:ro
+      - course:/data
+      - browser:/browser
+      - agent:/agent
+      - key:/key
+      - request:/broker
+      - control:/control
+      - ledger:/state
+      - subscription:/subscription
+      - policy:/policy
+      - tunnel:/egress
+      - account-key:/view-secret
+  study:
+    <<: *restricted
+    image: sha256:91198718e2dfef593c3e921c77d3409229ee8e6329609e90c0553de7214ebb22
+    network_mode: none
+    init: true
+    pids_limit: 96
+    mem_limit: 768m
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=128m"]
+    volumes:
+      - ./browser/study.mjs:/opt/godspeed/study.mjs:ro
+      - course:/data
+      - browser:/browser
+      - agent:/agent
+    healthcheck:
+      test: [CMD, node, -e, "const fs=require('node:fs'); for(const p of ['/browser/http.sock','/agent/http.sock','/agent/token']) fs.statSync(p); fetch('http://127.0.0.1:3000/api/boot').then(r=>process.exit(r.ok?0:1))"]
+      interval: 1s
+      timeout: 2s
+      retries: 24
+  view-net:
+    <<: *firewall
+    networks: [study-view]
+    ports: ["127.0.0.1:3228:8080"]
+  view:
+    <<: *restricted
+    image: *view
+    network_mode: service:view-net
+    environment: {GODSPEED_PUBLIC_ORIGIN: "http://127.0.0.1:3228"}
+    depends_on:
+      study: {condition: service_healthy}
+      view-net: {condition: service_healthy}
+    volumes:
+      - ./browser/gateway.mjs:/opt/gateway/gateway.mjs:ro
+      - browser:/browser:ro
+      - key:/key:ro
+    healthcheck:
+      test: [CMD, node, -e, "const host=new URL(process.env.GODSPEED_PUBLIC_ORIGIN).host; require('node:http').get({host:'127.0.0.1',port:8080,path:'/unlock',headers:{Host:host}},r=>process.exit(r.statusCode===200?0:1))"]
+      interval: 1s
+      timeout: 2s
+      retries: 8
+  broker:
+    <<: *restricted
+    image: &broker sha256:106a3885ef9b110495f140d93b1c3656c18d9ce6e45e53de9107965cb7045c54
+    network_mode: none
+    init: true
+    command: [node, server.mjs]
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=16m"]
+    environment:
+      LH_BROKER_UPSTREAM: subscription
+      LH_BROKER_REQUEST_POLICY: subscription-direct
+      LH_BROKER_SERVICE_TIER: default
+    volumes:
+      - request:/broker
+      - control:/control
+      - ledger:/state
+      - subscription:/subscription
+      - policy:/policy:ro
+      - tunnel:/egress:ro
+    healthcheck:
+      test: [CMD, node, -e, "require('node:http').get({socketPath:'/control/admin.sock',path:'/pending'},r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      interval: 1s
+      timeout: 2s
+      retries: 24
+  teacher: &tutor
+    <<: *restricted
+    profiles: [tutor]
+    image: sha256:8af5de641df407936348805176d46b7bc5a1f935d7683b457f7ecf38db091cdd
+    network_mode: none
+    init: true
+    restart: "on-failure:5"
+    pids_limit: 48
+    mem_limit: 256m
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=32m"]
+    entrypoint: [node, --import, tsx, /worker/entry.mjs]
+    command: []
+    depends_on:
+      study: {condition: service_healthy}
+      broker: {condition: service_healthy}
+    environment: &tutor-env
+      GODSPEED_WORK_SOCKET: /agent/http.sock
+      GODSPEED_BROKER_SOCKET: /broker/request.sock
+      GODSPEED_TOKEN_FILE: /agent/token
+      GODSPEED_TEACHER_MODEL: "${GODSPEED_TEACHER_MODEL:-}"
+    volumes:
+      - ./tutor/entry.mjs:/worker/entry.mjs:ro
+      - ./tutor/worker.mjs:/worker/worker.mjs:ro
+      - agent:/agent:ro
+      - request:/broker:ro
+  helper:
+    <<: *tutor
+    environment:
+      <<: *tutor-env
+      GODSPEED_TEACHER_ROLE: helper
+  admission:
+    <<: *restricted
+    profiles: [admission]
+    image: *broker
+    network_mode: none
+    entrypoint: [node, /setup/admission.mjs]
+    command: [status]
+    volumes:
+      - ./admission.mjs:/setup/admission.mjs:ro
+      - control:/control:ro
+      - policy:/policy
+  account-net:
+    <<: *firewall
+    profiles: [account]
+    networks: [account-view]
+    ports: ["127.0.0.1:3229:8080"]
+  account:
+    <<: *restricted
+    profiles: [account]
+    image: *broker
+    network_mode: service:account-net
+    command: [node, /setup/account.mjs]
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=4m"]
+    environment: {LH_VIEW_HOST: "127.0.0.1:3229"}
+    volumes:
+      - ./account.mjs:/setup/account.mjs:ro
+      - control:/control:ro
+      - account-key:/view-secret:ro
+    depends_on:
+      account-net: {condition: service_healthy}
+      broker: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, node, -e, "require('node:http').get({host:'127.0.0.1',port:8080,path:'/account.html',headers:{Host:process.env.LH_VIEW_HOST}},r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      interval: 1s
+      timeout: 2s
+      retries: 8
+
+volumes:
+  course:
+  browser:
+  agent:
+  key:
+  request:
+  control:
+  ledger:
+  subscription:
+  policy:
+  tunnel:
+  account-key:
+
+networks:
+  study-view:
+  account-view:

@@ -1,0 +1,40 @@
+services:
+  egress:
+    image: sha256:106a3885ef9b110495f140d93b1c3656c18d9ce6e45e53de9107965cb7045c54
+    command: [node, egress.mjs]
+    network_mode: service:egress-net
+    depends_on:
+      egress-net: {condition: service_healthy}
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pull_policy: never
+    pids_limit: 32
+    mem_limit: 128m
+    environment: &provider-endpoints
+      LH_EGRESS_PINNED: "1"
+      LH_AUTH_IPV4: "${LH_AUTH_IPV4:?Verified public authentication IPv4 required}"
+      LH_API_IPV4: "${LH_API_IPV4:?Verified public API IPv4 required}"
+    volumes: [tunnel:/egress]
+    healthcheck:
+      test: [CMD, node, -e, "process.exit(require('node:fs').statSync('/egress/tunnel.sock',{throwIfNoEntry:false})?.isSocket()?0:1)"]
+      interval: 1s
+      timeout: 2s
+      retries: 20
+  egress-net:
+    image: sha256:43ff7ebad76be883e572d8b6653951ef0525652c335e8ea547f9233dde44e022
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, SETPCAP]
+    security_opt: [no-new-privileges:true]
+    pull_policy: never
+    pids_limit: 32
+    mem_limit: 64m
+    networks: [provider]
+    tmpfs: ["/run:rw,noexec,nosuid,nodev,size=1m"]
+    environment: *provider-endpoints
+
+networks:
+  provider:
