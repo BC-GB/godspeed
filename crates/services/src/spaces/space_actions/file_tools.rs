@@ -155,6 +155,22 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn a_path_import_respects_the_read_tools_secret_boundary() {
+		let root = scratch_dir("space-actions-protected-import");
+		let app = test_app(&root);
+		let actions = actions(&app);
+		let (made, _) = value(actions.create_space(&json!({ "name": "Algebra" })));
+		let space_id = made["space"]["id"].str_or_empty();
+		let protected = app.paths.data.join("mcp-token");
+		gs_base::fsx::write_text_atomic(&protected, "synthetic fixture").unwrap();
+		let result = actions.add_space_file(&json!({
+			"space_id": space_id, "path": protected.to_string_lossy(), "kind": "info",
+		}));
+		assert!(matches!(result, ToolOutcome::Err(message) if message.ends_with("is a protected location.")));
+		assert!(app.stores.spaces.get_space(space_id).unwrap()["files"].items().is_empty());
+	}
+
+	#[tokio::test]
 	async fn a_file_built_in_made_is_replaced_by_its_next_build_and_listed_with_its_lesson() {
 		let root = scratch_dir("space-actions-made");
 		let app = test_app(&root);

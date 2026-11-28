@@ -128,9 +128,16 @@ fn is_hidden_or_outside(home: &Path, absolute: &Path) -> bool {
 }
 
 async fn servable(app: &App, raw_path: &str) -> Result<Servable, ReadingError> {
-	let absolute = resolve(&resolve_source_path(Some(raw_path)));
-	if is_hidden_or_outside(&resolve(&app.paths.home), &absolute) || Protected::new(&app.paths.home, &app.paths.data).refuse(raw_path, &absolute).is_err() {
-		return Err(ReadingError::Refused(403, "Not a file the teacher can show"));
+	const REFUSED: ReadingError = ReadingError::Refused(403, "Not a file the teacher can show");
+	let requested = resolve(&resolve_source_path(Some(raw_path)));
+	let home = resolve(&app.paths.home);
+	if is_hidden_or_outside(&home, &requested) || Protected::new(&home, &app.paths.data).refuse(raw_path, &requested).is_err() {
+		return Err(REFUSED);
+	}
+	let canonical_home = tokio::fs::canonicalize(&home).await.map(fsx::without_long_prefix).map_err(|_| REFUSED)?;
+	let absolute = tokio::fs::canonicalize(&requested).await.map(fsx::without_long_prefix).map_err(|_| ReadingError::Refused(404, "No such file"))?;
+	if is_hidden_or_outside(&canonical_home, &absolute) {
+		return Err(REFUSED);
 	}
 	let meta = tokio::fs::metadata(&absolute).await.ok().filter(std::fs::Metadata::is_file).ok_or(ReadingError::Refused(404, "No such file"))?;
 	Ok(Servable { absolute, mtime_ms: fsx::modified_ms(&meta), size: meta.len() })

@@ -10,9 +10,9 @@ use crate::resize::{fit_inside, resize};
 use crate::{jpeg, png};
 
 const JPEG_QUALITY: u8 = 85;
-/// sharp refuses pictures with more pixels than this.
-const MAX_INPUT_PIXELS: u64 = 268_402_689;
-const MAX_DECODE_BYTES: u64 = 3 * 1024 * 1024 * 1024;
+/// Leave memory for orientation, resizing and the rest of the Study service.
+const MAX_INPUT_PIXELS: u64 = 32 * 1024 * 1024;
+const MAX_DECODE_BYTES: u64 = 128 * 1024 * 1024;
 
 /// A stored picture: PNG or JPEG bytes and the matching mime type.
 #[derive(Debug)]
@@ -38,7 +38,7 @@ fn decode_and_encode(bytes: &[u8]) -> Option<NormalizedImage> {
 	let ended = if source_png { png::with_end_chunk(bytes) } else { None };
 	let mut decoder = ImageReader::with_format(Cursor::new(ended.as_deref().unwrap_or(bytes)), format).into_decoder().ok()?;
 	let (width, height) = decoder.dimensions();
-	if too_many_pixels(width, height) {
+	if too_many_pixels(width, height) || decoder.total_bytes() > MAX_DECODE_BYTES {
 		return None;
 	}
 	let mut limits = Limits::no_limits();
@@ -140,9 +140,9 @@ mod tests {
 	}
 
 	#[test]
-	fn more_pixels_than_sharp_allows_are_refused() {
-		assert!(!too_many_pixels(16383, 16383));
-		assert!(too_many_pixels(16383, 16384));
+	fn more_pixels_than_the_decode_budget_allows_are_refused() {
+		assert!(!too_many_pixels(4096, 8192));
+		assert!(too_many_pixels(4096, 8193));
 		assert!(too_many_pixels(u32::MAX, u32::MAX));
 	}
 

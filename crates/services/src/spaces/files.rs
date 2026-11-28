@@ -1,9 +1,11 @@
 //! A space's file list: adding, replacing, re-kinding, retrying and removing files (spaces.ts).
 //! The list is a read-modify-write record, so every change runs under the space's lock.
 
+use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
+use gs_agent::fs_tools::protected::Protected;
 use gs_base::config::is_absolute;
 use gs_base::hash::sha256_text;
 use gs_base::locks::LockKey;
@@ -24,6 +26,9 @@ use super::{SpaceOutcome, fail, no_space};
 use crate::App;
 use crate::graph::extraction_runs::extraction_statuses;
 use crate::graph::graph::graph_store_for;
+
+const MAX_PATH_IMPORT_BYTES: u64 = 64 * 1024 * 1024;
+const PATH_IMPORT_LIMIT: &str = "The file is too large to copy into a space. Choose a file of 64 MiB or less.";
 
 /// The extraction_running refusal for the outside agent: the file's reading is a work item
 /// waiting for that same agent, so it only finishes once the agent answers it.
@@ -208,22 +213,35 @@ pub fn replace_copied_file(app: &Arc<App>, space_id: &str, file_id: &str, bytes:
 }
 
 /// The bytes of the file at an absolute path on this computer.
-fn read_at(abs_path: &str) -> SpaceOutcome<Vec<u8>> {
+fn read_at(app: &App, abs_path: &str) -> SpaceOutcome<Vec<u8>> {
 	if !is_absolute(abs_path) {
 		return fail(400, "bad_path", "Give the file's full (absolute) path");
 	}
-	let Ok(meta) = std::fs::metadata(abs_path) else {
+	let path = Path::new(abs_path);
+	if let Err(error) = Protected::new(&app.paths.home, &app.paths.data).refuse(abs_path, path) {
+		return fail(403, "protected_file", error);
+	}
+	let Ok(meta) = std::fs::metadata(path) else {
 		return fail(404, "file_not_found", format!("No file at {abs_path}"));
 	};
 	if !meta.is_file() {
 		return fail(400, "not_a_file", format!("{abs_path} is not a file"));
 	}
-	std::fs::read(abs_path).map_err(|err| super::SpaceFailure::thrown(fsx::node_error_message(&err, "open", Path::new(abs_path))))
+	if meta.len() > MAX_PATH_IMPORT_BYTES {
+		return fail(413, "file_too_large", PATH_IMPORT_LIMIT);
+	}
+	let io_error = |err| super::SpaceFailure::thrown(fsx::node_error_message(&err, "open", path));
+	let mut bytes = Vec::new();
+	std::fs::File::open(path).map_err(io_error)?.take(MAX_PATH_IMPORT_BYTES + 1).read_to_end(&mut bytes).map_err(io_error)?;
+	if bytes.len() as u64 > MAX_PATH_IMPORT_BYTES {
+		return fail(413, "file_too_large", PATH_IMPORT_LIMIT);
+	}
+	Ok(bytes)
 }
 
 /// Copies a file from an absolute path on this computer (MCP add_space_file), as the agent's kind.
 pub fn add_file_from_path(app: &Arc<App>, space_id: &str, abs_path: &str, kind: FileKind) -> SpaceOutcome<Json> {
-	add_file(app, space_id, &node_basename(abs_path), &read_at(abs_path)?, Some(kind), false)
+	add_file(app, space_id, &node_basename(abs_path), &read_at(app, abs_path)?, Some(kind), false)
 }
 
 /// Copies in a file the agent built in the godspeed folder's made/ (a practice test, its .tex).
@@ -231,7 +249,7 @@ pub fn add_file_from_path(app: &Arc<App>, space_id: &str, abs_path: &str, kind: 
 /// and keeps its id. `made_from` is where its source stays, from the godspeed folder, so a later
 /// session finds it to change and build again.
 pub fn add_made_file(app: &Arc<App>, space_id: &str, abs_path: &str, made_from: &str, kind: FileKind) -> Result<(Json, bool), String> {
-	let bytes = read_at(abs_path).map_err(|failure| failure.error)?;
+	let bytes = read_at(app, abs_path).map_err(|failure| failure.error)?;
 	let (file, replaced) = write_agent_file(app, space_id, &node_basename(abs_path), &bytes, kind)?;
 	let kept = patch_file(app, space_id, file["id"].str_or_empty(), &[("madeFrom", Some(made_from.into()))]);
 	Ok((kept.unwrap_or(file), replaced))

@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('Start','Stop','Status','StudyKey','OpenAccount','CloseAccount','AccountStatus','RecordAccountApproval')]
+    [ValidateSet('Start','Stop','Status','StudyKey','OpenAccount','AccountKey','CloseAccount','AccountStatus','RecordAccountApproval')]
     [string] $Action = 'Start',
     [ValidatePattern('^[A-Za-z0-9._-]{1,120}$')]
     [string] $Model,
@@ -29,10 +29,11 @@ function Read-Key([string] $Service, [string] $Path) {
 switch ($Action) {
     'Status' { Invoke-Compose ps --all; return }
     'Stop' { Invoke-Compose down --remove-orphans; return }
-    'StudyKey' { Read-Key view /key/browser; return }
+    'StudyKey' { Read-Key view /tmp/study-access-key; return }
+    'AccountKey' { Read-Key account /tmp/account-access-key; return }
     'OpenAccount' {
-        $key = Read-Key account /view-secret/token
-        Start-Process ('http://127.0.0.1:3229/account.html#' + $key)
+        Start-Process 'http://127.0.0.1:3229/account.html'
+        Write-Output 'Unlock with user godspeed and the private access key from -Action AccountKey.'
         return
     }
     'CloseAccount' { Invoke-Compose stop account account-net; return }
@@ -77,8 +78,8 @@ try {
     }
     Invoke-Compose run --rm --no-deps prepare
     Invoke-Compose up --detach --wait --wait-timeout 55 --no-build @services
-    Write-Output 'Open Godspeed at http://127.0.0.1:3228/unlock. Use -Action StudyKey to read the private access key.'
-    if ($AccountSetup) { Write-Output 'Use -Action OpenAccount to open the separate account window.' }
+    Write-Output 'Open Godspeed at http://godspeed.localhost:3228/unlock. Unlock as user godspeed with the private key from -Action StudyKey.'
+    if ($AccountSetup) { Write-Output 'Use -Action OpenAccount to open the separate account window and -Action AccountKey for its private access key.' }
 } finally {
     foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process') }
 }

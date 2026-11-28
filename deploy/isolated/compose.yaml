@@ -30,17 +30,15 @@ services:
       - browser:/browser
       - agent:/agent
       - agent-key:/agent-key
-      - key:/key
       - request:/broker
       - control:/control
       - ledger:/state
       - subscription:/subscription
       - policy:/policy
       - tunnel:/egress
-      - account-key:/view-secret
   study:
     <<: *restricted
-    image: sha256:21cdd19f967f4546c626e50cbfbf05edb190cd01bafc7ca36291f8248bad2652
+    image: sha256:131a636e42930725b494e0c9bcb15bf6638c7821b72b48096016dee3db9fd8ab
     network_mode: none
     init: true
     pids_limit: 96
@@ -64,14 +62,15 @@ services:
     <<: *restricted
     image: *view
     network_mode: service:view-net
-    environment: {GODSPEED_PUBLIC_ORIGIN: "http://127.0.0.1:3228"}
+    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=4m"]
+    environment: {GODSPEED_PUBLIC_ORIGIN: "http://godspeed.localhost:3228"}
     depends_on:
       study: {condition: service_healthy}
       view-net: {condition: service_healthy}
     volumes:
       - ./browser/gateway.mjs:/opt/gateway/gateway.mjs:ro
+      - ./browser/view.mjs:/opt/gateway/view.mjs:ro
       - browser:/browser:ro
-      - key:/key:ro
     healthcheck:
       test: [CMD, node, -e, "const host=new URL(process.env.GODSPEED_PUBLIC_ORIGIN).host; require('node:http').get({host:'127.0.0.1',port:8080,path:'/unlock',headers:{Host:host}},r=>process.exit(r.statusCode===200?0:1))"]
       interval: 1s
@@ -158,12 +157,11 @@ services:
     volumes:
       - ./account.mjs:/setup/account.mjs:ro
       - control:/control:ro
-      - account-key:/view-secret:ro
     depends_on:
       account-net: {condition: service_healthy}
       broker: {condition: service_healthy}
     healthcheck:
-      test: [CMD, node, -e, "require('node:http').get({host:'127.0.0.1',port:8080,path:'/account.html',headers:{Host:process.env.LH_VIEW_HOST}},r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      test: [CMD, node, -e, "const key=require('node:fs').readFileSync('/tmp/account-access-key','utf8'); const authorization='Basic '+Buffer.from('godspeed:'+key).toString('base64'); require('node:http').get({host:'127.0.0.1',port:8080,path:'/account.html',headers:{Host:process.env.LH_VIEW_HOST,Authorization:authorization}},r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
       interval: 1s
       timeout: 2s
       retries: 8
@@ -173,14 +171,12 @@ volumes:
   browser:
   agent:
   agent-key:
-  key:
   request:
   control:
   ledger:
   subscription:
   policy:
   tunnel:
-  account-key:
 
 networks:
   study-view:

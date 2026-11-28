@@ -1,31 +1,50 @@
-import { readFileSync } from "node:fs";
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { startView } from "/broker-code/view.mjs";
 
 const host = process.env.LH_VIEW_HOST;
 if (!/^127\.0\.0\.1:\d{4,5}$/.test(host ?? "")) throw new Error("Account setup requires a loopback origin.");
-const token = readFileSync("/view-secret/token", "utf8").trim();
+const token = randomBytes(32).toString("hex");
+const accessKey = randomBytes(32).toString("hex");
+const authorization = Buffer.from("Basic " + Buffer.from("godspeed:" + accessKey).toString("base64"));
+const origin = "http://" + host;
 const socketPath = "/tmp/account.sock";
 process.umask(0o077);
+writeFileSync("/tmp/account-access-key", accessKey, { mode: 0o600, flag: "wx" });
 await startView({ token, host, port: socketPath });
 
-// The existing account page uses its bearer capability. Keep its cookie off the
-// loopback hostname, where browsers would also send it to other local services.
+// Keep the broker view's bearer inside this process. The browser unlock is scoped
+// to the account origin and expires when this account service stops.
 const pages = new Set(["/account.html", "/account.js", "/style.css"]);
 const server = createServer({ requestTimeout: 12_000, maxHeaderSize: 8192 }, (req, res) => {
 	if (req.headers.host !== host) return res.writeHead(403).end();
 	const route = req.url ?? "";
+	const callback = req.method === "GET" && route.startsWith("/auth/callback?");
 	const allowed = req.method === "GET"
-		? pages.has(route) || route.startsWith("/auth/callback?")
+		? pages.has(route) || callback
 		: req.method === "POST" && route === "/subscription";
 	if (!allowed) return res.writeHead(404).end();
+	if (!callback) {
+		if (req.headers["sec-fetch-site"] === "cross-site" ||
+			(req.method === "POST" && req.headers.origin !== origin)) return res.writeHead(403).end();
+		const supplied = Buffer.from(req.headers.authorization ?? "");
+		if (supplied.length !== authorization.length || !timingSafeEqual(supplied, authorization)) {
+			if (req.method !== "GET") return res.writeHead(403).end();
+			return res.writeHead(401, {
+				"WWW-Authenticate": 'Basic realm="Godspeed account setup"',
+				"Cache-Control": "no-store",
+			}).end("Use the Godspeed account access key.");
+		}
+	}
 	const length = Number(req.headers["content-length"] ?? 0);
 	if (req.headers["transfer-encoding"] || !Number.isSafeInteger(length) || length < 0 || length > 65_536) {
 		return res.writeHead(413).end();
 	}
 
 	const headers = { Host: host };
-	for (const name of ["origin", "sec-fetch-site", "content-type", "content-length", "x-view-token"]) {
+	if (req.method === "POST") headers["x-view-token"] = token;
+	for (const name of ["origin", "sec-fetch-site", "content-type", "content-length"]) {
 		if (req.headers[name] !== undefined) headers[name] = req.headers[name];
 	}
 	const upstream = request({ socketPath, path: route, method: req.method, headers, agent: false }, (reply) => {

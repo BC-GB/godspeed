@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, readFile, rm } from "node:fs/promises";
 import { setTimeout as pause } from "node:timers/promises";
-import { privateRelay } from "./relay.mjs";
+import { agentRelay, privateRelay } from "./relay.mjs";
 
 process.umask(0o077);
 const app = "/opt/godspeed";
@@ -65,11 +65,13 @@ try {
 		await saved.body?.cancel();
 	}
 
-	for (const path of [gatewaySocket, agentSocket]) {
-		const relay = privateRelay(path);
-		relays.push(relay);
-		await once(relay, "listening");
-	}
+	const browser = privateRelay(gatewaySocket);
+	relays.push(browser);
+	await once(browser, "listening");
+	const token = (await readFile("/data/mcp-token", "utf8")).trim();
+	const tutor = agentRelay(agentSocket, token);
+	relays.push(tutor);
+	await once(tutor, "listening");
 	console.log("Godspeed study and private relays are ready.");
 } catch (error) {
 	console.error("Godspeed preview startup failed.", error.message);

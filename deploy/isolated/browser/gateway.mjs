@@ -1,6 +1,6 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, request } from "node:http";
-import { readFileSync } from "node:fs";
+import { renameSync, rmSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 const SESSION_SECONDS = 8 * 60 * 60;
@@ -46,15 +46,32 @@ async function readSmall(stream, limit) {
 	return Buffer.concat(chunks).toString("utf8");
 }
 
-export function gateway({ publicOrigin, key, socketPath, now = Date.now }) {
+export function gateway({ publicOrigin, keyFile, socketPath, now = Date.now }) {
 	const origin = new URL(publicOrigin);
-	if (origin.origin !== publicOrigin || (origin.protocol !== "https:" && (origin.protocol !== "http:" || origin.hostname !== "127.0.0.1"))) throw new Error("Use an HTTPS origin or a loopback test origin.");
-	if (!/^[0-9a-f]{64}$/.test(key) || !socketPath.startsWith("/")) throw new Error("Configure a dedicated 32-byte gateway key and a Unix socket.");
-	const sessions = new Map();
-	const sessionId = (req) => (req.headers.cookie ?? "").split(/;\s*/).find((part) => part.startsWith("gs_study="))?.slice(9);
-	const cookie = (value, seconds) => `gs_study=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${seconds}${origin.protocol === "https:" ? "; Secure" : ""}`;
-	const authenticated = (req) => (sessions.get(sessionId(req)) ?? 0) > now();
-	return createServer({ requestTimeout: 60_000, headersTimeout: 10_000, maxHeaderSize: 16 * 1024 }, async (req, res) => {
+	const loopback = origin.hostname === "godspeed.localhost" || origin.hostname === "127.0.0.1";
+	if (origin.origin !== publicOrigin || (origin.protocol !== "https:" && (origin.protocol !== "http:" || !loopback))) throw new Error("Use an HTTPS origin or a loopback origin.");
+	if (!keyFile?.startsWith("/") || !socketPath.startsWith("/")) throw new Error("Configure a private access key file and a Unix socket.");
+	let expected;
+	let expiresAt;
+	let rotation;
+	function rotateKey() {
+		const key = randomBytes(32).toString("hex");
+		const staged = keyFile + ".tmp-" + randomBytes(8).toString("hex");
+		try {
+			writeFileSync(staged, key, { flag: "wx", mode: 0o600 });
+			renameSync(staged, keyFile);
+		} finally {
+			rmSync(staged, { force: true });
+		}
+		expected = Buffer.from("Basic " + Buffer.from("godspeed:" + key).toString("base64"));
+		const lifetime = SESSION_SECONDS * 1000;
+		expiresAt = now() + lifetime;
+		clearTimeout(rotation);
+		rotation = setTimeout(rotateKey, lifetime).unref();
+	}
+	rotateKey();
+	const authenticated = (req) => now() < expiresAt && equal(req.headers.authorization ?? "", expected);
+	const server = createServer({ requestTimeout: 60_000, headersTimeout: 10_000, maxHeaderSize: 16 * 1024 }, async (req, res) => {
 		const reply = (status, text = "") => { res.writeHead(status, { "Content-Type": "text/plain; charset=utf-8" }); res.end(text); };
 		res.setHeader("Cache-Control", "no-store");
 		res.setHeader("X-Content-Type-Options", "nosniff");
@@ -73,36 +90,19 @@ export function gateway({ publicOrigin, key, socketPath, now = Date.now }) {
 			res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
 			const controls = authenticated(req)
 				? '<a href="/">Continue studying</a><form method="post" action="/lock"><button>Sign out</button></form>'
-				: '<form method="post" action="/unlock"><label>Access key <input type="password" name="key" required></label> <button>Open</button></form>';
+				: '<a href="/">Unlock Study</a>';
 			return res.end(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Godspeed study access</title><main><h1>Godspeed study access</h1>${controls}</main>`);
 		}
-		if (req.method === "POST" && path === "/unlock") {
-			if (size > 1024 || !req.headers["content-type"]?.startsWith("application/x-www-form-urlencoded")) return reply(400);
-			try {
-				const form = new URLSearchParams(await readSmall(req, 1024));
-				if (!equal(form.get("key") ?? "", Buffer.from(key))) return reply(403);
-				for (const [id, expires] of sessions) {
-					if (expires <= now()) sessions.delete(id);
-				}
-				sessions.delete(sessionId(req));
-				const id = randomBytes(32).toString("hex");
-				sessions.set(id, now() + SESSION_SECONDS * 1000);
-				res.writeHead(303, { Location: "/", "Set-Cookie": cookie(id, SESSION_SECONDS) });
-				return res.end();
-			} catch { return reply(400); }
-		}
 		if (req.method === "POST" && path === "/lock") {
-			sessions.delete(sessionId(req));
-			res.writeHead(303, { Location: "/unlock", "Set-Cookie": cookie("", 0) });
+			if (!authenticated(req)) return reply(403);
+			rotateKey();
+			res.writeHead(303, { Location: "/unlock" });
 			return res.end();
 		}
 		if (!permitted(req.method, path)) return reply(404);
 		if (!authenticated(req)) {
-			if (req.method === "GET" && req.headers.accept?.includes("text/html") && !path.startsWith("/api/")) {
-				res.writeHead(303, { Location: "/unlock" });
-				return res.end();
-			}
-			return reply(401);
+			res.setHeader("WWW-Authenticate", 'Basic realm="Godspeed Study"');
+			return reply(401, "Use the private Godspeed Study access key.");
 		}
 		const headers = Object.fromEntries(requestHeaders.filter((name) => req.headers[name] !== undefined).map((name) => [name, req.headers[name]]));
 		headers.host = "127.0.0.1:3000";
@@ -142,10 +142,11 @@ export function gateway({ publicOrigin, key, socketPath, now = Date.now }) {
 		if (abortBody === undefined) req.pipe(upstream);
 		else upstream.end(abortBody);
 	});
+	server.on("close", () => clearTimeout(rotation));
+	return server;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
 	const { GODSPEED_PUBLIC_ORIGIN, GODSPEED_UPSTREAM_SOCKET, GODSPEED_GATEWAY_KEY_FILE, GODSPEED_GATEWAY_PORT } = process.env;
-	const key = readFileSync(GODSPEED_GATEWAY_KEY_FILE, "utf8").trim();
-	gateway({ publicOrigin: GODSPEED_PUBLIC_ORIGIN, socketPath: GODSPEED_UPSTREAM_SOCKET, key }).listen(Number(GODSPEED_GATEWAY_PORT ?? 3228), "127.0.0.1");
+	gateway({ publicOrigin: GODSPEED_PUBLIC_ORIGIN, socketPath: GODSPEED_UPSTREAM_SOCKET, keyFile: GODSPEED_GATEWAY_KEY_FILE }).listen(Number(GODSPEED_GATEWAY_PORT ?? 3228), "127.0.0.1");
 }
