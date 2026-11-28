@@ -19,6 +19,7 @@ use gs_core::graph::graph_deletion::delete_source_traces;
 use gs_files::text::{is_readable_space_file, looks_like_text};
 use gs_json::{Json, Obj, json};
 
+use super::folder::remove_copy_dir;
 use super::space_card::space_file_path;
 use super::pipeline::enqueue_file;
 use super::text_cache::drop_file_texts;
@@ -26,14 +27,13 @@ use super::{SpaceOutcome, fail, no_space};
 use crate::App;
 use crate::graph::extraction_runs::extraction_statuses;
 use crate::graph::graph::graph_store_for;
+use crate::turns::attachments::attached_pdf_name;
 
 const MAX_PATH_IMPORT_BYTES: u64 = 64 * 1024 * 1024;
 const PATH_IMPORT_LIMIT: &str = "The file is too large to copy into a space. Choose a file of 64 MiB or less.";
 
-/// The extraction_running refusal for the outside agent: the file's reading is a work item
-/// waiting for that same agent, so it only finishes once the agent answers it.
-pub const AGENT_FILE_READING_REFUSAL: &str =
-	"This file is still being turned into facts, and that work waits for you. Get that work item with wait_for_work (or the waiter), answer it, then try again.";
+/// The extraction_running refusal for the agent.
+pub(crate) const AGENT_FILE_READING_REFUSAL: &str = "This file is still being turned into facts. Try again once that is done.";
 
 /// The notes-source id a space file's facts are born under: unique per space + file, so the same
 /// filename in two spaces never collides.
@@ -114,7 +114,7 @@ pub(super) fn patch_file(app: &Arc<App>, space_id: &str, file_id: &str, patch: P
 }
 
 /// Why a file can't be copied into a space; None when it can.
-pub fn copied_file_problem(name: &str, bytes: &[u8]) -> Option<String> {
+pub(crate) fn copied_file_problem(name: &str, bytes: &[u8]) -> Option<String> {
 	let clean = safe_name(name);
 	if is_readable_space_file(&clean, || Some(looks_like_text(bytes))) == Some(true) {
 		return None;
@@ -133,7 +133,7 @@ pub fn add_copied_file(app: &Arc<App>, space_id: &str, name: &str, bytes: &[u8])
 /// `written`: a later write by that name replaces only such a file and keeps its id, and the
 /// learner's own file by that name is never written over. Ok holds the file and whether it was
 /// replaced; Err is the words for the agent.
-pub fn write_agent_file(app: &Arc<App>, space_id: &str, name: &str, bytes: &[u8], kind: FileKind) -> Result<(Json, bool), String> {
+pub(crate) fn write_agent_file(app: &Arc<App>, space_id: &str, name: &str, bytes: &[u8], kind: FileKind) -> Result<(Json, bool), String> {
 	let record = app.stores.spaces.get_space(space_id);
 	let same = record.as_ref().and_then(|r| r["files"].as_arr()?.iter().find(|f| f["name"].str_or_empty() == name).cloned());
 	let written = match same {
@@ -191,7 +191,7 @@ fn add_file(app: &Arc<App>, space_id: &str, name: &str, bytes: &[u8], kind: Opti
 
 /// Writes new contents over a file the agent wrote, keeping its id so deadlines that cover it still
 /// do; its facts are rebuilt. The agent's kind stays, as when it was added.
-pub fn replace_copied_file(app: &Arc<App>, space_id: &str, file_id: &str, bytes: &[u8], kind: FileKind) -> SpaceOutcome<Json> {
+pub(crate) fn replace_copied_file(app: &Arc<App>, space_id: &str, file_id: &str, bytes: &[u8], kind: FileKind) -> SpaceOutcome<Json> {
 	// Held from the check to the list entry, as in `add_file`.
 	let _held = app.locks.lock(LockKey::Space(space_id));
 	let record = app.stores.spaces.get_space(space_id);
@@ -239,16 +239,18 @@ fn read_at(app: &App, abs_path: &str) -> SpaceOutcome<Vec<u8>> {
 	Ok(bytes)
 }
 
-/// Copies a file from an absolute path on this computer (MCP add_space_file), as the agent's kind.
-pub fn add_file_from_path(app: &Arc<App>, space_id: &str, abs_path: &str, kind: FileKind) -> SpaceOutcome<Json> {
-	add_file(app, space_id, &node_basename(abs_path), &read_at(app, abs_path)?, Some(kind), false)
+/// Copies a file from an absolute path on this computer (add_space_file), as the agent's kind. A
+/// PDF the learner attached in a chat keeps the name they gave it.
+pub(crate) fn add_file_from_path(app: &Arc<App>, space_id: &str, abs_path: &str, kind: FileKind) -> SpaceOutcome<Json> {
+	let name = attached_pdf_name(app, abs_path).unwrap_or_else(|| node_basename(abs_path));
+	add_file(app, space_id, &name, &read_at(app, abs_path)?, Some(kind), false)
 }
 
 /// Copies in a file the agent built in the godspeed folder's made/ (a practice test, its .tex).
 /// It is the agent's own, as one it writes from text: adding it again by that name replaces it
 /// and keeps its id. `made_from` is where its source stays, from the godspeed folder, so a later
 /// session finds it to change and build again.
-pub fn add_made_file(app: &Arc<App>, space_id: &str, abs_path: &str, made_from: &str, kind: FileKind) -> Result<(Json, bool), String> {
+pub(crate) fn add_made_file(app: &Arc<App>, space_id: &str, abs_path: &str, made_from: &str, kind: FileKind) -> Result<(Json, bool), String> {
 	let bytes = read_at(app, abs_path).map_err(|failure| failure.error)?;
 	let (file, replaced) = write_agent_file(app, space_id, &node_basename(abs_path), &bytes, kind)?;
 	let kept = patch_file(app, space_id, file["id"].str_or_empty(), &[("madeFrom", Some(made_from.into()))]);
@@ -256,7 +258,7 @@ pub fn add_made_file(app: &Arc<App>, space_id: &str, abs_path: &str, made_from: 
 }
 
 /// Marks a file as made or added for a lesson, so the agent's briefing lists it with that lesson.
-pub fn tie_file_to_lesson(app: &Arc<App>, space_id: &str, file_id: &str, lesson_id: &str) -> Option<Json> {
+pub(crate) fn tie_file_to_lesson(app: &Arc<App>, space_id: &str, file_id: &str, lesson_id: &str) -> Option<Json> {
 	patch_file(app, space_id, file_id, &[("lessonId", Some(lesson_id.into()))])
 }
 
@@ -354,10 +356,8 @@ pub(super) fn drop_file(app: &Arc<App>, record: &Json, file: &Json, listed: bool
 	}
 	drop_file_texts(app, space_id, file_id);
 	drop_from_search(app, space_id, file_id);
-	if file["origin"].str_or_empty() == "copied"
-		&& let Ok(dir) = app.stores.spaces.files_dir(space_id)
-	{
-		let _ = std::fs::remove_dir_all(dir.join(file_id));
+	if file["origin"].str_or_empty() == "copied" {
+		remove_copy_dir(app, space_id, file_id);
 	}
 	let removed = if listed { vec![json!({ "id": file_id, "name": file["name"], "at": time::iso_now() })] } else { Vec::new() };
 	mutate_files(app, space_id, |files| files.into_iter().filter(|f| f["id"].as_str() != Some(file_id)).collect(), &removed);

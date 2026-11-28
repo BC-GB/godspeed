@@ -1,4 +1,4 @@
-//! Space tools that run the same space actions as the outside agent's MCP tools: a lesson's
+//! Space tools that run the same space actions as the teacher panel chat's tools: a lesson's
 //! deadline changes, and what a deadline request or a space check reads and writes. Nothing here
 //! deletes a space or a file. Each result's details carry the changes it made.
 
@@ -123,7 +123,7 @@ fn space_tool(actions: &SpaceActions, name: &'static str) -> FnTool {
 }
 
 /// The deadline changes a lesson may make.
-pub fn lesson_space_change_tools(actions: &SpaceActions) -> Vec<FnTool> {
+pub(crate) fn lesson_space_change_tools(actions: &SpaceActions) -> Vec<FnTool> {
 	LESSON_CHANGES.iter().map(|name| space_tool(actions, name)).collect()
 }
 
@@ -137,7 +137,7 @@ pub fn deadline_request_tools(actions: &SpaceActions, files: bool) -> Vec<FnTool
 
 /// What a space check reads and changes: the space's deadlines, and with `path` its path and
 /// description.
-pub fn space_check_tool_names(path: bool) -> Vec<&'static str> {
+fn space_check_tool_names(path: bool) -> Vec<&'static str> {
 	let writes: &[&'static str] = if path { &["add_space_deadline", "update_space_deadline", "update_space"] } else { &["add_space_deadline", "update_space_deadline"] };
 	READS.iter().chain(writes).copied().collect()
 }

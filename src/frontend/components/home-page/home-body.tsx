@@ -1,17 +1,21 @@
 import { useMemo, useState } from "react";
 import { cn } from "@/frontend/lib/utils";
 import { LoadingBox, useWaited } from "@/frontend/components/loading";
-import type { DeadlineProgress, ProgressPayload, SpaceSummary } from "@/shared/core";
+import type { DeadlineProgress, ProgressPayload, RhythmGap, SpaceSummary } from "@/shared/core";
 import type { OpenDeadline } from "@/frontend/components/deadlines-model";
+import { useLeavingList } from "@/frontend/components/presence";
+import { useSheetGlide } from "@/frontend/components/use-sheet-glide";
 import { Pane } from "@/frontend/components/ui/pane";
 import { DeadlinesCard } from "./deadlines-card";
 import { mainRowId, shownCard, type HomeLists } from "./home-page-model";
-import { NextCard } from "./next-card";
+import { NextCard, NextGap } from "./next-card";
+import type { WeekPick } from "./week-columns-model";
 import { SpaceList } from "./space-list";
 import { StudiedLine } from "./studied-line";
 import { StudyLine } from "./study-line";
 import { HomeNext } from "./home-next";
 import { topicsToWorkOn, unfinishedAcross } from "./home-next-model";
+import { ErrorLine } from "@/frontend/components/error-line";
 
 interface HomeBodyProps {
 	/** Null before the first minute tick. */
@@ -22,6 +26,8 @@ interface HomeBodyProps {
 	spaces: readonly SpaceSummary[];
 	/** Null when the deadlines failed to load. */
 	lists: HomeLists | null;
+	/** The open spaces' deadlines that look missing, drawn as outlines in the week. */
+	outlines: readonly RhythmGap[];
 	deadlineProgress: ReadonlyMap<string, DeadlineProgress>;
 	spacesProgress: ReadonlyMap<string, ProgressPayload>;
 	/** The lessons with no space; their answers count in the week line. */
@@ -49,16 +55,29 @@ interface HomeBodyProps {
 /**
  * TODAY (the render seam of home-page.tsx), from the top of the window
  * down, each part lighter than the one before: the app's name and the days
- * studied, the card with the deadline picked in the week (the next thing
- * to do until one is picked), the week with Later, the lessons left unfinished and the topics to work on next, then the spaces. With no
+ * studied, the card with the deadline or outline picked in the week (the
+ * next thing to do until one is picked, or ticked done on the card; never an outline), the week with Later, the lessons left unfinished and the topics to work on next, then the spaces. With no
  * space yet, the spaces card alone, with the key for the first.
  */
 export function HomeBody(p: HomeBodyProps) {
 	// A pick that leaves the lists falls back to the next thing to do.
-	const [picked, setPicked] = useState<string | null>(null);
+	const [picked, setPicked] = useState<WeekPick | null>(null);
+	// The deadline ticked done on the card stays on it with its stamp and its Undo, as on a space's page, until something is picked.
+	const [ticked, setTicked] = useState<string | null>(null);
+	const pick = (to: WeekPick | null) => {
+		setTicked(null);
+		setPicked(to);
+	};
 	const waited = useWaited(p.ready && p.nowMs !== null);
-	const card = p.lists && p.nowMs !== null ? shownCard(p.lists, picked, mainRowId(p.lists.today, p.deadlineProgress, p.nowMs)) : null;
-	const color = (d: OpenDeadline) => p.spaces.find((s) => s.id === d.spaceId)?.color;
+	const outlines = useLeavingList(p.outlines);
+	const cardGlide = useSheetGlide(false, true);
+	const gap = picked?.kind === "gap" ? (p.outlines.find((g) => g.key === picked.key) ?? null) : null;
+	// An outline that has gone is let go, so one that comes back is never shown unasked.
+	if (picked?.kind === "gap" && !gap) setPicked(null);
+	const card = !gap && p.lists && p.nowMs !== null ? shownCard(p.lists, picked?.kind === "deadline" ? picked.key : ticked, mainRowId(p.lists.today, p.deadlineProgress, p.nowMs)) : null;
+	const shown: WeekPick | null = gap ? { kind: "gap", key: gap.key } : card ? { kind: "deadline", key: card.id } : null;
+	const space = (id: string) => p.spaces.find((s) => s.id === id);
+	const color = (d: OpenDeadline) => space(d.spaceId)?.color;
 	const unfinished = useMemo(() => unfinishedAcross(p.spaces, p.spacesProgress, p.noSpaceProgress), [p.spaces, p.spacesProgress, p.noSpaceProgress]);
 	const topics = useMemo(() => topicsToWorkOn(p.spaces, p.spacesProgress), [p.spaces, p.spacesProgress]);
 	const head = p.ready && p.nowMs !== null && p.spaces.length > 0 ? p.nowMs : null;
@@ -81,7 +100,7 @@ export function HomeBody(p: HomeBodyProps) {
 							Add a space
 						</button>
 					</div>
-					<p data-testid="today-empty" className="text-[17px] text-ink-2">
+					<p data-testid="today-empty" className="text-item text-ink-2">
 						None yet. A space holds one subject&apos;s files, deadlines and lessons.
 					</p>
 				</Pane>
@@ -90,26 +109,31 @@ export function HomeBody(p: HomeBodyProps) {
 					{/* Wide, the spaces take a column beside the card and the week and end level with them; the blocks under run the page's width. */}
 					<div className={cn("grid gap-(--lh-gap) @[1100px]/page:grid-cols-[minmax(0,1fr)_340px]", waited && "lh-set")}>
 						<div className="flex min-w-0 flex-col gap-(--lh-gap)">
-							{p.lessonError && (
-								<p role="alert" className="text-[15px] text-ans-wrong">
-									{p.lessonError}
-								</p>
+							<ErrorLine error={p.lessonError} className="text-ui text-ans-wrong" />
+							{/* The card glides to the height of its other form, or of another deadline picked, so the page below moves once. */}
+							{(gap || card) && (
+								<div ref={cardGlide}>
+									{gap && <NextGap gap={gap} color={space(gap.spaceId)?.color} spaceName={space(gap.spaceId)?.name ?? ""} nowMs={p.nowMs} />}
+									{card && (
+										<NextCard
+											deadline={card}
+											progress={p.deadlineProgress.get(card.id)}
+											color={color(card)}
+											nowMs={p.nowMs}
+											busyOn={p.busyOn}
+											onStart={p.onStart}
+											onDone={(d) => {
+												setTicked(d.id);
+												p.onDone(d);
+											}}
+											onUndo={p.onUndo}
+										/>
+									)}
+								</div>
 							)}
-							{card && (
-								<NextCard
-									deadline={card}
-									progress={p.deadlineProgress.get(card.id)}
-									color={color(card)}
-									nowMs={p.nowMs}
-									busyOn={p.busyOn}
-									onStart={p.onStart}
-									onDone={p.onDone}
-									onUndo={p.onUndo}
-								/>
-							)}
-							<DeadlinesCard spaces={p.spaces} lists={p.lists} nowMs={p.nowMs} picked={card?.id ?? null} onPick={(d) => setPicked(d.id)} onRetry={p.onRetry} onAdd={p.onAddDeadline} />
+							<DeadlinesCard spaces={p.spaces} lists={p.lists} outlines={outlines} nowMs={p.nowMs} picked={shown} onPick={pick} onRetry={p.onRetry} onAdd={p.onAddDeadline} />
 							<p aria-live="polite" data-testid="today-showing" className="sr-only">
-								{picked !== null && card ? `Showing ${card.name}` : ""}
+								{picked !== null && (gap || card) ? `Showing ${gap?.label ?? card?.name}` : ""}
 							</p>
 						</div>
 						<HomeNext unfinished={unfinished} topics={topics} busyOn={p.busyOn} onOpenSpace={p.onOpenSpace} onStudyTopic={p.onStudyTopic} />

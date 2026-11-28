@@ -10,6 +10,9 @@
 
 use std::path::{Path, PathBuf};
 
+/// App-owned Codex home, including sign-in state.
+pub const CODEX_HOME_DIR: &str = "codex-home";
+
 /// The app version from package.json (`LH_VERSION` in the Node build).
 pub const VERSION: &str = env!("GODSPEED_VERSION");
 

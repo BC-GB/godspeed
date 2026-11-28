@@ -64,6 +64,7 @@ impl Protected {
 		for location in HOME_LOCATIONS {
 			add_both_spellings(&mut roots, &location.split('/').fold(home.to_path_buf(), |path, part| path.join(part)));
 		}
+		add_both_spellings(&mut roots, &data.join(gs_base::config::CODEX_HOME_DIR));
 		let mut data_folders = Vec::new();
 		add_both_spellings(&mut data_folders, data);
 		Protected { roots, data_folders }
@@ -111,7 +112,7 @@ fn parts(path: &Path) -> Vec<String> {
 
 /// The path with symlinks settled. A part that does not exist yet stays as written, below the
 /// real form of the nearest folder that does.
-pub fn real_path(path: &Path) -> PathBuf {
+pub(crate) fn real_path(path: &Path) -> PathBuf {
 	if let Ok(real) = std::fs::canonicalize(path) {
 		return fsx::without_long_prefix(real);
 	}
@@ -142,6 +143,15 @@ mod tests {
 
 	fn denied(guard: &Protected, dir: &TempDir, rel: &str) -> bool {
 		guard.refuse(rel, &dir.path().join(rel)).is_err()
+	}
+
+	#[test]
+	fn the_app_codex_home_and_its_descendants_are_protected() {
+		let (dir, guard) = lab("protected-codex-home");
+		let account = format!("data/{}", gs_base::config::CODEX_HOME_DIR);
+		assert!(denied(&guard, &dir, &account));
+		assert!(denied(&guard, &dir, &format!("{account}/auth.json")));
+		assert!(!denied(&guard, &dir, &format!("{account}-notes.md")));
 	}
 
 	#[test]
@@ -216,9 +226,9 @@ mod tests {
 	}
 
 	#[test]
-	fn the_data_folder_keeps_only_its_three_secret_files() {
+	fn the_data_folder_keeps_only_its_two_secret_files() {
 		let (dir, guard) = lab("protected-data");
-		for rel in ["data/mcp-token", "data/search-key", "data/settings.json", "data/Settings.JSON", "data/search-key.tmp-0123abcd"] {
+		for rel in ["data/search-key", "data/settings.json", "data/Settings.JSON", "data/search-key.tmp-0123abcd"] {
 			assert!(denied(&guard, &dir, rel), "{rel}");
 		}
 		for rel in ["data", "data/chats/chat_a.json", "data/spaces/spc_a/space.json", "data/spaces/spc_a/files/settings.json", "data/search-keys.txt", "home/notes/settings.json"] {

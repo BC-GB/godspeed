@@ -1,5 +1,6 @@
 //! The running-turn registry (turn-runs.ts): chat id to the live turn handle. GET
-//! /api/chats/{id}/stream attaches through it and the remote abort kills through it. A turn whose
+//! /api/chats/{id}/stream attaches through it, the remote abort stops through it and the
+//! learner's answers to permission questions reach the turn through it. A turn whose
 //! settlement failed leaves a small notice here for a view that attaches late.
 
 use gs_engine::turn::ui_stream::TurnHandle;
@@ -7,6 +8,7 @@ use gs_json::{json, stringify};
 
 use super::turn_liveness::is_turn_running;
 use crate::App;
+use crate::jobs::asks::{AskedOn, answer_job_ask};
 
 pub fn remember_turn_failure(app: &App, chat_id: &str, error_text: &str) {
 	app.turns.failures.lock().insert(chat_id.to_owned(), error_text.to_owned());
@@ -20,12 +22,12 @@ pub fn clear_turn_failure(app: &App, chat_id: &str) {
 	app.turns.failures.lock().remove(chat_id);
 }
 
-pub fn register_turn(app: &App, chat_id: &str, handle: TurnHandle) {
+pub(crate) fn register_turn(app: &App, chat_id: &str, handle: TurnHandle) {
 	app.turns.runs.lock().insert(chat_id.to_owned(), handle);
 	app.turns.attachable.notify_waiters();
 }
 
-pub fn unregister_turn(app: &App, chat_id: &str) {
+pub(crate) fn unregister_turn(app: &App, chat_id: &str) {
 	app.turns.runs.lock().remove(chat_id);
 }
 
@@ -56,6 +58,12 @@ pub fn abort_turn(app: &App, chat_id: &str) -> bool {
 	let Some(handle) = running_turn(app, chat_id) else { return false };
 	handle.abort();
 	true
+}
+
+/// The learner's answer to a permission question in the chat's running turn or one of its jobs;
+/// false when none waits by that id.
+pub fn answer_approval(app: &App, chat_id: &str, approval_id: &str, allow: bool) -> bool {
+	running_turn(app, chat_id).is_some_and(|handle| handle.turn().answer_approval(approval_id, allow)) || answer_job_ask(app, &AskedOn::Lesson(chat_id.to_owned()), approval_id, allow)
 }
 
 /// The stream body when no turn runs: a kept failure notice first, then "turn-settled" and the

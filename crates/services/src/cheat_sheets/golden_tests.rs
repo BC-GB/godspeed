@@ -179,12 +179,19 @@ fn replays_the_recorded_steps() {
 	runtime.block_on(async {
 		let app = App::new(Paths::new(data.clone(), home.clone(), tmp.clone(), pdfium), None);
 		for (i, step) in case["steps"].as_arr().unwrap().iter().enumerate() {
-			let got = replay(&app, &mask, &home, &data, step).await;
+			let mut got = replay(&app, &mask, &home, &data, step).await;
+			// The recorded TypeScript view predates native approval cards.
+			if step["op"].as_str() == Some("view")
+				&& got["ok"] == Json::Bool(true)
+				&& let Some(view) = got.as_obj_mut().and_then(|out| out.get_mut("value")).and_then(Json::as_obj_mut)
+			{
+				assert_eq!(view.remove("approvals"), Some(json!([])));
+			}
 			if stringify(&got) != stringify(&step["out"]) {
 				wrong.push(format!("step {i} {}:\n  want {}\n  got  {}", stringify(&json!({ "op": step["op"], "ddl": step["ddl"] })), stringify(&step["out"]), stringify(&got)));
 			}
 		}
 	});
-	std::fs::remove_dir_all(&root).ok();
+	let _ = std::fs::remove_dir_all(&root);
 	assert!(wrong.is_empty(), "{} steps differ:\n{}", wrong.len(), wrong.join("\n"));
 }

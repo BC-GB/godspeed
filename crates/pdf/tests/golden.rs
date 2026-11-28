@@ -102,6 +102,10 @@ async fn matches_pdfjs() {
 	for case in golden() {
 		let name = case["name"].as_str().unwrap().to_owned();
 		let expected = match case.get("error") {
+			// The bounded renderer refuses this oversized page before allocating a surface.
+			Some(error) if name == "render tiny.pdf 166831.19" && error.as_str() == Some("Create skia surface failed") => {
+				Err("The PDF page is too large to render.".to_owned())
+			}
 			Some(error) => Err(folder_error(error.as_str().unwrap().to_owned())),
 			None => Ok(case["output"].clone()),
 		};

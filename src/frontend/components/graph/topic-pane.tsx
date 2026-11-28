@@ -65,12 +65,12 @@ export function TopicPane({
 				<h2 className={`${stacked ? "pr-12 " : ""}text-2xl leading-tight [overflow-wrap:anywhere] text-ink ${nameStep.className}`} style={nameStep.style}>
 					{topic.name}
 				</h2>
-				<p data-testid="topic-score" className={`-mt-1 text-base text-ink-2 ${scoreStep.className}`} style={scoreStep.style}>
+				<p data-testid="topic-score" className={`-mt-1 text-ui text-ink-2 ${scoreStep.className}`} style={scoreStep.style}>
 					{topicCountLine(list.length, topic)}
 				</p>
 				{list.length > 0 && <TopicMoons key={topic.id} facts={list} onOpen={onOpenFact} size={36} stepFrom={rowStart(motion, 2)} />}
 				{note && (
-					<p data-testid="topic-note" className={`text-[15px] leading-snug text-ink-2 ${laterStep.className}`} style={laterStep.style}>
+					<p data-testid="topic-note" className={`text-ui leading-snug text-ink-2 ${laterStep.className}`} style={laterStep.style}>
 						{note}
 					</p>
 				)}

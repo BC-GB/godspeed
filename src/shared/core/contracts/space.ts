@@ -14,6 +14,7 @@
  *
  * Pure types + tiny pure helpers.
  */
+import { isRecord, oneOf } from "../is-record.ts";
 import type { ProblemPiece } from "../problem-piece.ts";
 
 /** "study" files are turned into graph facts by the extraction pipeline;
@@ -121,10 +122,13 @@ export interface RemovedFile {
 	at: string;
 }
 
-export type DeadlineKind = "exam" | "homework" | "quiz" | "project" | "interview";
+const DEADLINE_KINDS = ["exam", "homework", "quiz", "project", "interview"] as const;
+export type DeadlineKind = (typeof DEADLINE_KINDS)[number];
+
+export const isDeadlineKind = (v: unknown): v is DeadlineKind => oneOf(DEADLINE_KINDS, v) !== null;
 
 /** One deadline of a space: added by the learner (Edit space) or by an
- *  outside agent from the syllabus (MCP add_space_deadline). Its topics are
+ *  teacher from the syllabus (add_space_deadline). Its topics are
  *  the topics with facts born in its files. */
 export interface SpaceDeadline {
 	/** "ddl_" + 12 hex. Deadlines upgraded from v2 exams keep their "exm_" id. */
@@ -291,6 +295,49 @@ export function deadlineDueAt(d: { date: string; time?: string }): { date: strin
 	return { date: d.date, time: d.time ?? "23:59" };
 }
 
+/** A space that looks to be missing a deadline (GET /api/deadlines `gaps`). The server made every
+ *  word; the teacher's own line about it never comes here. */
+export interface SpaceGap {
+	spaceId: string;
+	/** Answering (the quiet key) sends it back, so one gap is asked once. */
+	key: string;
+	title: string;
+	line: string;
+	/** The words of the key that waves it off. */
+	answer: string;
+	/** "Is it over?": the learner may close the space. */
+	close: boolean;
+	/** A rhythm gap only: the kind that came on a rhythm, the day the next one was expected, the
+	 *  name it would have ("HW7") and the outline's name ("HW7?"). */
+	kind?: DeadlineKind;
+	day?: string;
+	name?: string;
+	label?: string;
+}
+
+/** A gap that came on a rhythm: drawn as an outline on its expected day, with its name. */
+export type RhythmGap = SpaceGap & Required<Pick<SpaceGap, "kind" | "day" | "name" | "label">>;
+
+export function isRhythmGap(gap: SpaceGap): gap is RhythmGap {
+	return gap.kind !== undefined && gap.day !== undefined && gap.name !== undefined && gap.label !== undefined;
+}
+
+/** The gaps in a read of GET /api/deadlines; what is not a gap is left out. */
+export function readGaps(value: unknown): SpaceGap[] {
+	if (!Array.isArray(value)) return [];
+	return value.filter((gap): gap is SpaceGap => {
+		if (!isRecord(gap)) return false;
+		return (
+			isSpaceId(gap.spaceId) &&
+			[gap.key, gap.title, gap.line, gap.answer].every((word) => typeof word === "string") &&
+			typeof gap.close === "boolean" &&
+			(gap.kind === undefined || isDeadlineKind(gap.kind)) &&
+			(gap.day === undefined || isCalendarDate(gap.day)) &&
+			[gap.name, gap.label].every((word) => word === undefined || typeof word === "string")
+		);
+	});
+}
+
 /** The list view: the record minus its file list, plus counts. */
 export interface SpaceSummary {
 	id: string;
@@ -303,8 +350,6 @@ export interface SpaceSummary {
 	fileCount: number;
 	/** When the newest file a folder scan found arrived. */
 	lastFoundAt?: string;
-	/** When the newest file from the linked folder arrived (or was linked). */
-	lastFolderFileAt?: string;
 	signature?: SpaceSignature;
 	icon?: SpaceIcon;
 	color: SpaceColor;

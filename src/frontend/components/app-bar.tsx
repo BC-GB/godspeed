@@ -2,7 +2,7 @@
  * THE TOP BAR, one for the whole window. From the left it holds the
  * date, Home, a tab per open space and the + (add a space, reopen a
  * closed one), the page's own words (bar-slots.tsx), the app's size
- * while it is not 100%, Menu and the clock. The teacher has no place in it: the strip down the window's
+ * while it is not 100%, Noise, Menu and the clock. The teacher has no place in it: the strip down the window's
  * right edge is the teacher's (strip/strip.tsx). In a
  * window too narrow for one line it is two lines on every page: the
  * date, the page's words and the clock above the rest (globals.css).
@@ -16,10 +16,12 @@
 import { useLocation } from "react-router";
 import { useSpaces } from "@/frontend/components/space-context";
 import { useMinute } from "@/frontend/components/countdown";
+import { NoiseWord } from "@/frontend/components/noise";
 import { AppMenu } from "@/frontend/components/top-bar/app-menu";
 import { BarZoom } from "@/frontend/components/top-bar/bar-zoom";
 import { SpaceTabs } from "@/frontend/components/top-bar/space-tabs";
 import { useBarHosts } from "@/frontend/components/top-bar/bar-slots";
+import { PageWait } from "@/frontend/components/top-bar/page-wait";
 import { clockText, dateText, selectedTab } from "@/frontend/components/top-bar/top-bar-model";
 
 export function AppBar() {
@@ -37,6 +39,7 @@ export function AppBar() {
 				<Clock />
 			</div>
 			<BarZoom />
+			<NoiseWord />
 			<AppMenu lit={selected === "menu"} />
 		</header>
 	);
@@ -45,16 +48,18 @@ export function AppBar() {
 function BarDate() {
 	const minute = useMinute();
 	return (
-		<span data-testid="bar-date" className="font-count -order-1 flex shrink-0 items-center pr-4 pl-5 text-[15px] tabular-nums max-[1099px]:pl-4">
+		<span data-testid="bar-date" className="font-count -order-1 flex shrink-0 items-center pr-4 pl-5 text-ui tabular-nums max-[1099px]:pl-4">
 			{minute === null ? "" : dateText(new Date(minute))}
 		</span>
 	);
 }
 
+/** The clock, with the wait for a page being read laid in its left padding, so nothing moves when it shows. */
 function Clock() {
 	const minute = useMinute();
 	return (
-		<span data-testid="bar-clock" className="font-count order-1 flex shrink-0 items-center pr-5 pl-3 text-[15px] tabular-nums max-[1099px]:pr-3">
+		<span data-testid="bar-clock" className="font-count relative order-1 flex shrink-0 items-center pr-5 pl-3 text-ui tabular-nums max-[1099px]:pr-3">
+			<PageWait />
 			{minute === null ? "" : clockText(new Date(minute))}
 		</span>
 	);

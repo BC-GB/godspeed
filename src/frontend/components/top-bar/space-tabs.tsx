@@ -1,9 +1,11 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Link, useLocation } from "react-router";
 import { useLitMarker } from "@/frontend/components/lit-marker";
 import { useSpaces } from "@/frontend/components/space-context";
 import { spaceColorVar } from "@/frontend/components/space-color";
 import { SpaceDialog, type SpaceDialogMode } from "@/frontend/components/space-dialog";
+import { STRIP, useTabStrip } from "@/frontend/components/tab-strip";
+import { chip } from "@/frontend/components/ui/chip";
 import { tabWorkTag } from "@/frontend/components/work/work-model";
 import { cn } from "@/frontend/lib/utils";
 import { BAR_TAB, barTabState } from "./bar-look";
@@ -14,49 +16,8 @@ import { ClosedSpacesMenu } from "./closed-spaces-menu";
  *  last room goes to the ellipsis); past that the tabs scroll. */
 const TAB_NAME_LETTERS = 8;
 
-/** How wide (px) the strip fades out where it cuts tabs off (as in its classes). */
-const FADE = 24;
-
 // The dialog compares its mode by identity: one object for every open.
 const CREATE = { kind: "create" } as const;
-
-/** The tab strip's scroller: which of its ends cut tabs off (`data-cut`, which globals.css fades), and the lit
- *  tab (with the page's crumb) kept in sight as the window narrows or another tab lights. */
-function useTabStrip(selected: string, tabs: number) {
-	const ref = useRef<HTMLDivElement>(null);
-	// Marked on the strip itself, not kept in state: the mark narrows the lit tab's room, so it is
-	// there in the same layout that brings the tab into sight, not a frame later.
-	const measure = useCallback(() => {
-		const el = ref.current;
-		if (!el) return;
-		const start = el.scrollLeft > 1;
-		const end = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
-		if (start || end) el.dataset.cut = start && end ? "both" : start ? "start" : "end";
-		else delete el.dataset.cut;
-	}, []);
-	useLayoutEffect(() => {
-		const el = ref.current;
-		if (!el) return;
-		const show = () => {
-			const lit = el.querySelector<HTMLElement>("[data-lit]");
-			// Too narrow to keep the lit tab clear of both fades: centered, they fall on its padding.
-			const center = !!lit && lit.offsetWidth + 2 * FADE > el.clientWidth;
-			lit?.scrollIntoView?.({ block: "nearest", inline: center ? "center" : "nearest" });
-		};
-		const reveal = () => {
-			show();
-			measure();
-			// Again, in the room the mark left the lit tab.
-			show();
-		};
-		reveal();
-		const observer = new ResizeObserver(reveal);
-		observer.observe(el);
-		for (const tab of el.children) observer.observe(tab);
-		return () => observer.disconnect();
-	}, [selected, tabs, measure]);
-	return { ref, measure };
-}
 
 /**
  * Home, then one tab per open space, then the + (add a space, reopen a
@@ -70,13 +31,13 @@ export function SpaceTabs({ selected }: { selected: string }) {
 	const { spaces, setActive } = useSpaces();
 	const [dialog, setDialog] = useState<SpaceDialogMode | null>(null);
 	const openSpaces = spaces.filter((s) => !s.closed);
-	const strip = useTabStrip(selected, openSpaces.length);
+	const strip = useTabStrip("[data-lit]", `${selected} ${openSpaces.length}`);
 	const navRef = useRef<HTMLElement>(null);
 	// After the strip has brought the lit tab into sight. A page change slides it too, as the crumb comes or goes.
 	const { pathname } = useLocation();
 	const paper = useLitMarker(navRef, "[data-lit]", `${selected} ${pathname}`);
 	const { crumbRef } = useBarHosts();
-	const crumb = <span ref={crumbRef} data-testid="bar-crumb" className="flex shrink-[9999] items-center gap-4 pr-4 text-[15px] font-medium whitespace-nowrap text-ink empty:hidden" />;
+	const crumb = <span ref={crumbRef} data-testid="bar-crumb" className="flex shrink-[9999] items-center gap-4 pr-4 text-ui font-medium whitespace-nowrap text-ink empty:hidden" />;
 	return (
 		// Starts squeezed (every unlit name at its few letters) and grows to full
 		// names with the room the bar's chips leave; below squeezed, the tabs scroll.
@@ -87,16 +48,9 @@ export function SpaceTabs({ selected }: { selected: string }) {
 			</Link>
 			{/* Too many tabs to fit even squeezed: they scroll, fading out at a cut edge; Home and the + stay put. */}
 			<div
-				ref={strip.ref}
+				{...strip}
 				data-testid="space-tabs-strip"
-				onScroll={strip.measure}
-				onWheel={(e) => {
-					// A mouse wheel only scrolls up and down.
-					if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) e.currentTarget.scrollLeft += e.deltaY;
-				}}
-				className={cn(
-					"lh-tab-strip flex min-w-0 shrink-[9999] scroll-px-6 items-stretch overflow-x-auto [scrollbar-width:none]! [&::-webkit-scrollbar]:hidden",
-				)}
+				className={cn("lh-tab-strip flex shrink-[9999] items-stretch", STRIP)}
 			>
 				{openSpaces.map((c) => {
 					const tag = tabWorkTag(c);
@@ -130,7 +84,7 @@ export function SpaceTabs({ selected }: { selected: string }) {
 									{c.name}
 								</span>
 								{tag && (
-									<span data-testid={`space-work-${c.id}`} title="Files the teacher still has to read" className="shrink-0 bg-highlight px-1.5 text-sm text-ink">
+									<span data-testid={`space-work-${c.id}`} title="Files the teacher still has to read" className={chip("lit", "tag")}>
 										{tag}
 									</span>
 								)}

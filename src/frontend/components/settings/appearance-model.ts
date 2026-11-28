@@ -44,19 +44,14 @@ export const APP_ICONS: ReadonlyArray<{ name: string; icon: AppIcon | null }> = 
 	{ name: "Classic", icon: "classic" },
 ];
 
-/** The app's status colors (right, wrong, delete, the confidence and topic
- *  ramps) before a palette adjusts them. Every palette keeps each one
+/** The app's status colors (right, wrong, delete, the topic ramp) before a
+ *  palette adjusts them. Every palette keeps each one
  *  readable as text on its background and panels, so a fill of one carries
  *  text-background. */
 const STATUS_COLORS: Record<string, string> = {
 	"--lh-ans-right": "#6f9a7e",
 	"--lh-ans-wrong": "#b3665c",
 	"--destructive": "#b3665c",
-	"--lh-conf-1": "#b3665c",
-	"--lh-conf-2": "#c0875a",
-	"--lh-conf-3": "#c2aa5c",
-	"--lh-conf-4": "#8e9467",
-	"--lh-conf-5": "#6f9a7e",
 	"--lh-ramp-1": "#b3665c",
 	"--lh-ramp-2": "#c0875a",
 	"--lh-ramp-3": "#c2aa5c",
@@ -64,16 +59,15 @@ const STATUS_COLORS: Record<string, string> = {
 	"--lh-ramp-5": "#6f9a7e",
 };
 
-/** The surfaces and text a background implies. Dark: +8 panel, +16 sheet on a +34 lip, +20
- *  tooltip, +22 tone, +47 edge, a top bar
- *  12 below, text by contrast. Paper: picked by hand, with an ink top bar. */
+/** The surfaces and text a background implies. Dark: +8 panel, +16 sheet on a +46 lip, +22
+ *  tone, +47 edge, a top bar 12 below, text by contrast. Paper: picked by hand, with an ink
+ *  top bar. */
 function surfacesOf(background: string) {
 	if (background === PAPER) {
 		return {
 			card: "#d7d5cb",
 			sheet: "#d7d5cb",
 			sheetLip: "#b0aea5",
-			tip: "#dddbd1",
 			accent: "#cfcdc3",
 			border: "#a9a79d",
 			edge: "#6d6b62",
@@ -99,8 +93,7 @@ function surfacesOf(background: string) {
 	return {
 		card,
 		sheet: at(16),
-		sheetLip: at(34),
-		tip: at(20),
+		sheetLip: at(46),
 		accent,
 		border: at(47),
 		edge: inkFor(background, "edge", [card]),
@@ -118,9 +111,24 @@ function surfacesOf(background: string) {
 	};
 }
 
+/** The surfaces and text of a resolved appearance. */
+function surfacesFor(a: EffectiveAppearance) {
+	return surfacesOf(a.background === null ? GRAPHITE : readableBackground(a.background));
+}
+
 /** The body text color of a resolved appearance: what `--lh-ink-body` is on the page. */
 export function bodyInkOf(a: EffectiveAppearance): string {
-	return surfacesOf(a.background === null ? GRAPHITE : readableBackground(a.background)).body;
+	return surfacesFor(a).body;
+}
+
+/** The one color a teacher's figure points with, before it is made readable on the sheet. */
+const FIGURE_ACCENT = "#6f8da6";
+
+/** What a teacher's figure is drawn in, in the order of `FIGURE_COLORS`: the text's ink, the
+ *  quiet ink, the accent, and the sheet the lesson's text lies on. */
+export function figureInksOf(a: EffectiveAppearance): string[] {
+	const s = surfacesFor(a);
+	return [s.fg, s.quiet, readableAccent(FIGURE_ACCENT, s.sheet), s.sheet];
 }
 
 /** The palette a background implies. Text must read on the background and
@@ -133,11 +141,8 @@ export function derivedPalette(background: string): Record<string, string> {
 		"--card": s.card,
 		"--lh-sheet": s.sheet,
 		"--lh-sheet-lip": s.sheetLip,
-		"--popover": s.card,
-		"--secondary": s.card,
 		"--muted": s.card,
 		"--accent": s.accent,
-		"--lh-tip": s.tip,
 		"--border": s.border,
 		"--input": s.border,
 		"--lh-edge": s.edge,
@@ -146,9 +151,6 @@ export function derivedPalette(background: string): Record<string, string> {
 		"--lh-highlight": s.highlight,
 		"--foreground": s.fg,
 		"--card-foreground": s.fg,
-		"--popover-foreground": s.fg,
-		"--secondary-foreground": s.fg,
-		"--accent-foreground": s.fg,
 		"--primary": s.fg,
 		"--primary-foreground": background,
 		"--muted-foreground": s.muted,

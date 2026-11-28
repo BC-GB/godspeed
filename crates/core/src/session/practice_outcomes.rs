@@ -28,7 +28,7 @@ struct OpenProblem<'a> {
 }
 
 /// `new Date(timestamp).toISOString()`: null and booleans read as numbers, text and objects
-/// through `Date.parse`. Missing or unreadable times cannot be placed on the track record.
+/// through `Date.parse`. None for a missing or unreadable timestamp, an invalid date.
 fn iso_of(timestamp: Option<&Json>) -> Option<String> {
 	let ms = match timestamp {
 		None => None,
@@ -58,7 +58,8 @@ pub fn practice_outcomes(messages: &[Json]) -> Vec<Json> {
 	practice_outcomes_with_skipped(messages).0
 }
 
-/// Concluded problems and the number left out for an unreadable time.
+/// `practice_outcomes`, and how many concluded problems it left out because their result has no
+/// readable time, for the caller to log.
 pub fn practice_outcomes_with_skipped(messages: &[Json]) -> (Vec<Json>, usize) {
 	let mut calls: HashMap<&str, Call> = HashMap::new();
 	let mut out = Vec::new();
@@ -83,6 +84,8 @@ pub fn practice_outcomes_with_skipped(messages: &[Json]) -> (Vec<Json>, usize) {
 		}
 		let Some(outcome) = call.args["outcome"].as_str().filter(|o| OUTCOMES.contains(o)) else { continue };
 		let Some(problem) = open.take() else { continue };
+		// Stored results always carry a millisecond number; a damaged one without a time cannot be
+		// placed on the record, and the rest of the lesson still counts.
 		let Some(at) = iso_of(m.get("timestamp")) else {
 			skipped += 1;
 			continue;
@@ -178,20 +181,21 @@ mod tests {
 
 	#[test]
 	fn timestamps_read_like_new_date() {
-		assert_eq!(iso_of(Some(&Json::Null)), Some("1970-01-01T00:00:00.000Z".to_owned()));
-		assert_eq!(iso_of(Some(&Json::Bool(true))), Some("1970-01-01T00:00:00.001Z".to_owned()));
-		assert_eq!(iso_of(Some(&json!(-1.9))), Some("1969-12-31T23:59:59.999Z".to_owned()));
-		assert_eq!(iso_of(Some(&json!(["2024-01-01"]))), Some("2024-01-01T00:00:00.000Z".to_owned()));
+		assert_eq!(iso_of(Some(&Json::Null)).as_deref(), Some("1970-01-01T00:00:00.000Z"));
+		assert_eq!(iso_of(Some(&Json::Bool(true))).as_deref(), Some("1970-01-01T00:00:00.001Z"));
+		assert_eq!(iso_of(Some(&json!(-1.9))).as_deref(), Some("1969-12-31T23:59:59.999Z"));
+		assert_eq!(iso_of(Some(&json!(["2024-01-01"]))).as_deref(), Some("2024-01-01T00:00:00.000Z"));
 	}
 
 	#[test]
-	fn a_missing_timestamp_is_skipped_and_counted() {
+	fn a_result_with_no_readable_time_is_left_out_and_counted() {
 		let messages = [
 			assistant("m1", json!([{ "type": "toolCall", "id": "p1", "name": "problem", "arguments": {} }, { "type": "toolCall", "id": "c1", "name": "conclude", "arguments": { "outcome": "movedOn" } }])),
 			result("p1", 1, false),
 			json!({ "role": "toolResult", "toolCallId": "c1" }),
 		];
-		assert_eq!(practice_outcomes_with_skipped(&messages), (Vec::new(), 1));
+		assert_eq!(practice_outcomes_with_skipped(&messages), (Vec::<Json>::new(), 1));
+		assert_eq!(iso_of(None), None);
 		assert_eq!(iso_of(Some(&json!("not a date"))), None);
 	}
 }

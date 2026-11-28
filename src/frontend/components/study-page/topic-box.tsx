@@ -45,7 +45,7 @@ export function TopicBox({
 	return (
 		<form
 			data-testid="home-topic-box"
-			className="flex min-h-[170px] w-full flex-col lh-well rounded pt-0.5 pr-2.5 pb-2.5 pl-4"
+			className="flex min-h-[170px] w-full flex-col lh-well lh-notch pt-0.5 pr-2.5 pb-2.5 pl-4"
 			onSubmit={(e) => {
 				e.preventDefault();
 				if (empty) inputRef?.current?.focus();
@@ -69,7 +69,7 @@ export function TopicBox({
 				placeholder="A topic, a homework method, or a question you're stuck on"
 				autoFocus
 				rows={2}
-				className="field-sizing-content max-h-[60vh] min-h-[86px] w-full flex-1 resize-none bg-transparent pt-3 pb-3 font-prose text-[17px] leading-snug text-ink outline-none placeholder:text-ink-3"
+				className="field-sizing-content max-h-[60vh] min-h-[86px] w-full flex-1 resize-none bg-transparent pt-3 pb-3 font-prose text-item leading-snug text-ink outline-none placeholder:text-ink-3"
 			/>
 			<div className="flex flex-wrap items-center gap-2">
 				<button type="button" data-testid="facts-picks-chip" disabled={!canPick && picks === 0} onClick={onOpenPicker} className="lh-btn">
@@ -80,7 +80,7 @@ export function TopicBox({
 						Clear
 					</button>
 				)}
-				<AttachButton draft={attachments} outlined />
+				<AttachButton draft={attachments} />
 				<span className="flex-1" />
 				<Key type="submit" data-testid="home-start" aria-disabled={empty || busyOn !== null} busy={busyOn === TYPED_START} disabled={busyOn !== null} className="lh-btn-main shrink-0">
 					Study

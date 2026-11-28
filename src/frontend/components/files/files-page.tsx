@@ -6,6 +6,7 @@ import { useTeacher } from "@/frontend/components/teacher/teacher-context";
 import { useSpaces } from "@/frontend/components/space-context";
 import { useMinute } from "@/frontend/components/countdown";
 import { LoadFailed } from "@/frontend/components/load-failed";
+import { useListMotion } from "@/frontend/components/presence";
 import { Hint } from "@/frontend/components/ui/hint";
 import { CountBlock } from "@/frontend/components/ui/count-block";
 import { Pane } from "@/frontend/components/ui/pane";
@@ -41,6 +42,7 @@ import { FolderStatusLine, LinkedFolderButton, LinkFolderButton, LinkFolderField
 import { RECENT_CHANGES_KEY, RecentChanges } from "./recent-changes";
 import { recentChanges, removedLately } from "./recent-changes-model";
 import { PickSpace } from "@/frontend/components/pick-space";
+import { ErrorLine } from "@/frontend/components/error-line";
 
 /**
  * THE FILES PAGE (a space tab): Find, the linked folder and Add files are
@@ -158,7 +160,13 @@ function FilesPageBody() {
 	const full = picked.length >= MAX_LESSON_FILES;
 	const pickOf = useCallback((fileId: string): RowPick => (picked.includes(fileId) ? "picked" : full ? "held" : "free"), [picked, full]);
 	const pickedLine = useMemo(() => pickedNames(picked, new Map(record?.files.map((f) => [f.id, f.name]))), [picked, record]);
-	const groups = useMemo(() => fileGroups(record?.files ?? []), [record]);
+	// A removed file's row fades out in its place and an added one steps in; a search changes the rows at once.
+	const heldFiles = useListMotion(
+		useMemo(() => (record?.files ?? []).map((file) => ({ key: file.id, file })), [record]),
+		{ drawn: !!record },
+	);
+	const moves = useMemo(() => new Map(heldFiles.map(({ item, leaving, joined }) => [item.key, { leaving, joined }])), [heldFiles]);
+	const groups = useMemo(() => fileGroups(heldFiles.map((h) => h.item.file)), [heldFiles]);
 	// A picked file whose row goes (it left the space, or a .tex joined its PDF's row) leaves the picks.
 	useEffect(() => {
 		if (record) setPicked((p) => keepListed(p, new Set(groups.flatMap((g) => g.items.flatMap((i) => entryRows(i.files).map((r) => r.file.id))))));
@@ -242,7 +250,7 @@ function FilesPageBody() {
 
 	const showRecent = !searching && changes.length > 0;
 	const noMatch = (
-		<p data-testid="files-no-match" className="text-[15px] text-ink-2">
+		<p data-testid="files-no-match" className="text-ui text-ink-2">
 			No file names have “{query.trim()}”.
 		</p>
 	);
@@ -279,7 +287,7 @@ function FilesPageBody() {
 			<h1 className="sr-only">Files</h1>
 			<div className={cn("@container/page lh-page flex flex-1 flex-col gap-(--lh-gap) pt-(--lh-gap) pb-(--lh-page-end)", waited && "lh-set")}>
 				{!active && <PickSpace line="Pick a space to see its files." />}
-				{active && !record && !failed && <LoadingLine className="text-[15px]" />}
+				{active && !record && !failed && <LoadingLine className="text-ui" />}
 				{active && !record && failed && <LoadFailed message="Couldn't load this space's files." onRetry={() => void reload()} />}
 				{record && actions && (
 					<>
@@ -311,10 +319,11 @@ function FilesPageBody() {
 								{record.files.length > 0 && (
 									<CountBlock color={color} count={String(record.files.length)} unit={record.files.length === 1 ? "file" : "files"} size="card" className="min-h-[96px]" />
 								)}
-								<div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-2 px-(--lh-inset) py-4">
-									<div className="flex min-w-0 flex-1 flex-col gap-1">
+								{/* The keys drop under the words where the words would be squeezed. */}
+								<div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-x-4 gap-y-2.5 px-(--lh-inset) py-4">
+									<div className="flex min-w-0 flex-1 basis-[240px] flex-col gap-1">
 										{record.files.length > 0 && (
-											<p data-testid="files-summary" className="text-[22px] leading-tight text-ink">
+											<p data-testid="files-summary" className="text-head leading-tight text-ink">
 												{filesSummary(record.files)}
 												{arrived && `, ${arrived}`}
 												{removed && `, ${removed}`}
@@ -331,20 +340,16 @@ function FilesPageBody() {
 								</div>
 							</Pane>
 						)}
-						{error && (
-							<p role="alert" data-testid="space-files-error" className="text-[15px] whitespace-pre-wrap text-ans-wrong">
-								{error}
-							</p>
-						)}
+						<ErrorLine error={error} data-testid="space-files-error" className="text-ui whitespace-pre-wrap text-ans-wrong" />
 						{finderDrag !== null && (
-							<div data-testid="files-drop" className="flex h-[110px] items-center justify-center lh-well rounded px-4 text-center text-[17px] font-medium text-ink">
+							<div data-testid="files-drop" className="flex h-[110px] items-center justify-center lh-well lh-notch px-4 text-center text-item font-medium text-ink">
 								{dropTitle(finderDrag)}
 							</div>
 						)}
 						{record.files.length === 0 && finderDrag === null && (
 							<Pane data-testid="files-empty" className="lh-card gap-1.5">
-								<span className="text-[17px] text-ink">Add notes, readings, recordings or a syllabus, or drop them here.</span>
-								<span className="text-[15px] text-ink-2">PDF, Markdown, text, VTT/SRT, audio, video</span>
+								<span className="text-item text-ink">Add notes, readings, recordings or a syllabus, or drop them here.</span>
+								<span className="text-ui text-ink-2">PDF, Markdown, text, VTT/SRT, audio, video</span>
 							</Pane>
 						)}
 						{searching && shown.length === 0 && (
@@ -382,6 +387,7 @@ function FilesPageBody() {
 											disabled={disabled}
 											teacher={teacher}
 											actions={actions}
+											moves={moves}
 										/>
 									))}
 								</div>

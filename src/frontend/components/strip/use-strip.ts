@@ -1,19 +1,17 @@
 import { useCallback, useEffect, useMemo } from "react";
 import { useLocation, useNavigate, useRouteLoaderData } from "react-router";
 import { useActivity } from "@/frontend/components/activity-dock";
-import { useAgentStatus } from "@/frontend/components/agent-status";
+import { compact } from "@/frontend/components/agent-setup/agent-card-model";
+import { useAgentSetup } from "@/frontend/components/agent-setup/agent-setup-context";
 import { useMinute } from "@/frontend/components/countdown";
-import { coverNotices, setNoticesOpen, useNotices } from "@/frontend/components/notice-store";
+import { noticesAlone, setNoticesOpen, useNotices } from "@/frontend/components/notice-store";
 import { deadlineHref } from "@/frontend/components/overview/overview-model";
 import { useSpaces } from "@/frontend/components/space-context";
 import { useOpenInSpace } from "@/frontend/components/use-join-space";
 import { useTeacher } from "@/frontend/components/teacher/teacher-context";
-import { teacherHead } from "@/frontend/components/teacher/teacher-panel";
-import { needsYou, teacherTerminalState } from "@/frontend/components/terminal/terminal-model";
-import { useTerminals } from "@/frontend/components/terminal/use-terminals";
 import { goLabel } from "@/frontend/components/top-bar/top-bar-model";
 import { useOpenDeadlines } from "@/frontend/components/use-open-deadlines";
-import { useWorker } from "@/frontend/components/work/use-worker";
+import { prefersReducedMotion } from "@/frontend/components/presence";
 import { workProgress } from "@/frontend/components/work/work-model";
 import { tuckPeek } from "./peek-store";
 import { dueSoon, stripClick, stripView } from "./strip-model";
@@ -25,12 +23,9 @@ import { useReadyLessons } from "./use-ready-lessons";
  */
 export function useStrip() {
 	const teacher = useTeacher();
-	const agent = useAgentStatus();
-	const terminals = useTerminals();
 	const { spaces } = useSpaces();
 	const openInSpace = useOpenInSpace();
 	const { feed } = useActivity();
-	const { worker } = useWorker();
 	const { deadlines } = useOpenDeadlines();
 	const minute = useMinute();
 	const ready = useReadyLessons();
@@ -42,24 +37,28 @@ export function useStrip() {
 	const name = teacher?.name ?? "";
 	const doing = teacher?.doing ?? null;
 	const panelOpen = teacher?.panelOpen ?? false;
-	const teacherFacts = terminals?.facts.teacher ?? null;
-	const terminal = teacherTerminalState(teacherFacts);
-	const helper = terminals?.facts.helper ?? null;
-	const background = !!helper && !!needsYou(helper);
 	const requests = useMemo(() => (feed.requests ?? []).map((r) => r.title), [feed.requests]);
-	const work = useMemo(() => workProgress({ worker, spaces, extractions: feed.extractions, jobs: feed.jobs, requests }), [worker, spaces, feed.extractions, feed.jobs, requests]);
+	const work = useMemo(() => workProgress({ spaces, extractions: feed.extractions, jobs: feed.jobs, requests }), [spaces, feed.extractions, feed.jobs, requests]);
+	const waiting = teacher?.waiting ?? null;
 	const view = useMemo(
-		() => stripView({ agent, terminal, working: !!doing?.working, background, work, ready, panelOpen }),
-		[agent, terminal, doing, background, work, ready, panelOpen],
+		() => stripView({ talkWaits: !!waiting?.talk, working: !!teacher?.working, work, ready, asking: waiting?.lessons ?? [], panelOpen }),
+		[waiting, teacher?.working, work, ready, panelOpen],
 	);
-	// The open panel's head says the teacher's status: the peek leaves it out.
-	const status = useMemo(() => (panelOpen ? null : teacherHead({ agent, name, doing, facts: teacherFacts })), [panelOpen, agent, name, doing, teacherFacts]);
+	// While the agent can't run the peek says why, quietly: a skipped setup is not nagged about.
+	const { health, update } = useAgentSetup();
+	const cantRun = compact(health, update)?.sentence ?? null;
+	// What stops the agent, else as the panel's head: the work it does, else its name. The open
+	// panel's head says it, so the peek leaves it out.
+	const status = useMemo(
+		() => (panelOpen ? null : cantRun ? { status: cantRun, working: false } : doing?.working ? { status: doing.text, working: true } : { status: name, working: false }),
+		[panelOpen, cantRun, doing, name],
+	);
 	const due = useMemo(() => (deadlines && minute !== null ? dueSoon(deadlines, minute, pathname) : null), [deadlines, minute, pathname]);
 
-	// No card shows by itself over the open panel's head: it waits in the strip's count.
+	// Beside the strip a notice waits in its count, so none lies over the page unasked; only an error comes out, and not over the open panel's head.
 	useEffect(() => {
-		coverNotices(panelOpen);
-		return () => coverNotices(false);
+		noticesAlone(panelOpen ? "none" : "errors");
+		return () => noticesAlone("all");
 	}, [panelOpen]);
 	// Another page: the peek tucks back and the notices fold. So does leaving the app frame.
 	useEffect(
@@ -71,22 +70,26 @@ export function useStrip() {
 	);
 
 	const setPanelOpen = teacher?.setPanelOpen;
-	const showTerminal = teacher?.showTerminal;
+	const showChat = teacher?.showChat;
+	const talkWaits = waiting?.talk ?? null;
 	const need = view.need;
+	const ask = view.ask;
 	const click = useCallback(() => {
 		setNoticesOpen(false);
-		const does = stripClick(need, panelOpen);
+		const does = stripClick(need, ask, panelOpen);
 		if (does === "open" || does === "close") setPanelOpen?.(does === "open");
-		else showTerminal?.(does.show);
-	}, [need, panelOpen, setPanelOpen, showTerminal]);
+		else if (does === "show") showChat?.(talkWaits ?? undefined);
+		else {
+			const href = `/chat/${encodeURIComponent(does.lesson)}`;
+			// On its lesson, the card is brought into view; elsewhere the lesson opens, where its desk shows it.
+			if (pathname === href) document.querySelector("[data-testid=approval-card]")?.scrollIntoView({ block: "nearest", behavior: prefersReducedMotion() ? "instant" : "smooth" });
+			else void navigate(href);
+		}
+	}, [need, ask, panelOpen, setPanelOpen, showChat, talkWaits, pathname, navigate]);
 	const leave = useCallback(() => {
 		tuckPeek();
 		setNoticesOpen(false);
 	}, []);
-	const showHelper = useCallback(() => {
-		leave();
-		showTerminal?.("helper");
-	}, [leave, showTerminal]);
 	const openLesson = useCallback(
 		(id: string) => {
 			leave();
@@ -94,7 +97,9 @@ export function useStrip() {
 		},
 		[leave, navigate],
 	);
-	const offered = teacher?.offer ?? null;
+	// While Follow's slip says why it waits, its "Go to" is the one: the peek leaves its own out.
+	const slip = teacher?.slip?.view ?? null;
+	const offered = slip?.paused ? null : (teacher?.offer ?? null);
 	const goWords = teacher && goLabel({ following: teacher.follow, offer: offered, held: teacher.held });
 	const go = teacher?.go;
 	const offer = useMemo(
@@ -123,7 +128,22 @@ export function useStrip() {
 	);
 
 	if (!teacher) return null;
-	return { name, view, status, panelOpen, waiting: notices.waiting, noticesOpen: notices.open, offer, due, openDue, click, showHelper, openLesson, inLesson: pathname.startsWith("/chat/") };
+	return {
+		name,
+		view,
+		status,
+		/** While Follow's slip is up, its line is what a screen reader hears; the other places say only "Working". */
+		slipLine: slip?.line ?? null,
+		panelOpen,
+		waiting: notices.waiting,
+		noticesOpen: notices.open,
+		offer,
+		due,
+		openDue,
+		click,
+		openLesson,
+		inLesson: pathname.startsWith("/chat/"),
+	};
 }
 
 /** What the strip and its peek draw. */

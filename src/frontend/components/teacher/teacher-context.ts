@@ -2,13 +2,11 @@
  *  its own file so parts the provider draws can read it without an import
  *  cycle. */
 import { createContext, useContext } from "react";
-import type { AgentAction } from "@/shared/core";
-import type { TerminalRole } from "@/frontend/components/terminal/terminal-model";
+import type { AgentAction, TalkChat } from "@/shared/core";
 import type { AgentDoing } from "./follow-status";
+import type { FollowSlip } from "./use-follow-slip";
 
 export interface LessonPresence {
-	/** A teacher message is being written. */
-	streaming: boolean;
 	/** A turn is in flight. */
 	working: boolean;
 	/** The learner has unsent text here: Follow stays on this lesson. */
@@ -20,29 +18,38 @@ export interface TeacherApi {
 	follow: boolean;
 	setFollow: (on: boolean) => void;
 	panelOpen: boolean;
-	/** The open panel shows a key that starts the teacher (panelStarts). */
-	panelStarts: boolean;
 	setPanelOpen: (open: boolean) => void;
-	/** Open the panel on the agent's screen, that one (the teacher's
-	 *  when none is named; background work's shows as its own view with
-	 *  Back), which takes the keyboard. */
-	showTerminal: (role?: TerminalRole) => void;
-	/** The teacher can be handed a line by a page key (ask): godspeed runs it in its own
-	 *  terminal here, so not in a browser, with an outside agent or popped out. */
+	/** Open the panel on its chat, or on chat `id` (null: a new chat), or bring the chat's own
+	 *  window forward while it is popped out. */
+	showChat: (id?: string | null) => void;
+	/** The panel's chats, newest first (null before the first read), and the one it shows (null:
+	 *  a new chat). */
+	talk: { chats: readonly TalkChat[] | null; chatId: string | null };
+	/** The chats whose teacher waits for the learner to allow something, oldest first: the
+	 *  lessons', and the panel chat's first. */
+	waiting: { lessons: readonly string[]; talk: string | null };
+	/** The teacher can be handed a line by a page key (ask): not while its chat is popped out. */
 	canAsk: boolean;
-	/** A page key hands the teacher one line: the panel opens on its screen and sends it once the
-	 *  teacher can take it. A second line replaces one not yet sent. */
+	/** A page key hands the teacher one line: the panel opens on its chat and sends it as if typed.
+	 *  A second line replaces one not yet sent. */
 	ask: (line: string) => void;
-	/** The line waiting to be sent (ask), which the panel's screen takes; `clear` once it has. */
+	/** The line waiting to be sent (ask), which the panel's chat takes; `clear` once it has. */
 	asking: { line: string; clear: () => void } | null;
 	/** Newest first. */
 	recent: AgentAction[];
-	/** What the agent is doing now; null while no agent is connected. */
+	/** What the agent is doing now; null before the first read of the agent. */
 	doing: AgentDoing | null;
+	/** The agent works on anything, a reply in one of the panel's chats too. */
+	working: boolean;
+	/** It works on something besides the chat the panel shows, whose own thread shows that chat's work. */
+	elsewhere: boolean;
 	/** A lesson screen reports itself (null when it leaves). */
 	setLesson: (p: LessonPresence | null) => void;
-	/** Go to a change (a Recent row): its page, then fly to it. */
+	/** Go to a change (the peek's or the slip's "Go to", a row of the slip's list): its page now,
+	 *  whatever Follow waits for, then its item lit. */
 	go: (action: AgentAction) => void;
+	/** Follow's slip at the page's foot while the teacher works; null while it does not show. */
+	slip: FollowSlip | null;
 	/** What "Go to" offers: a page the agent opened while the window held,
 	 *  else with Follow off a fresh change on another page. */
 	offer: AgentAction | null;
