@@ -19,6 +19,7 @@ use crate::App;
 pub(crate) const TEXT_MAX_BYTES: u64 = 2 * 1024 * 1024;
 const PAGE_DPI: f64 = 100.0;
 pub(crate) const CACHE_LIMIT: usize = 48;
+const PAGE_CACHE_BYTES: usize = 64 * 1024 * 1024;
 /// The widths a piece is drawn at: a width asked for is raised to the next one, so pieces of one
 /// page share pictures.
 const PIECE_WIDTHS: [u32; 5] = [480, 720, 960, 1440, 1920];
@@ -39,6 +40,9 @@ impl PieceCache {
 	}
 
 	fn keep(&mut self, key: String, png: Arc<Vec<u8>>) {
+		if png.len() > PIECE_CACHE_BYTES {
+			return;
+		}
 		self.bytes += png.len();
 		self.pictures.push_back((key, png));
 		while self.bytes > PIECE_CACHE_BYTES && self.pictures.len() > 1 {
@@ -151,7 +155,10 @@ pub(crate) fn is_pdf(file: &Path) -> bool {
 pub async fn reading_document(app: &App, raw_path: &str) -> Result<Json, ReadingError> {
 	let Servable { absolute, size, .. } = servable(app, raw_path).await?;
 	if is_pdf(&absolute) {
-		let shape = app.pdf.pdf_shape(&absolute).await.map_err(|_| ReadingError::Refused(415, "Unreadable PDF"))?;
+		let shape = app.pdf.pdf_shape(&absolute).await.map_err(|message| match pdf_error(message) {
+			ReadingError::Failed(_) => ReadingError::Refused(415, "Unreadable PDF"),
+			bounded => bounded,
+		})?;
 		return Ok(json!({ "kind": "pdf", "pageCount": shape.page_count, "aspect": shape.aspect }));
 	}
 	if size > TEXT_MAX_BYTES {
@@ -171,11 +178,13 @@ pub(crate) async fn render_pdf_page(app: &App, absolute: &Path, mtime_ms: f64, p
 	if let Some((_, png)) = app.misc.pages.lock().iter().find(|(cached, _)| *cached == key) {
 		return Ok(png.clone());
 	}
-	let rendered = app.pdf.render_pdf_pages(absolute, &[page], Some(PAGE_DPI)).await.map_err(ReadingError::Failed)?;
+	let rendered = app.pdf.render_pdf_pages(absolute, &[page], Some(PAGE_DPI)).await.map_err(pdf_error)?;
 	let png = Arc::new(rendered.into_iter().next().ok_or(ReadingError::Refused(404, "No such page"))?.png);
 	let mut cache = app.misc.pages.lock();
-	cache.push_back((key, png.clone()));
-	if cache.len() > CACHE_LIMIT {
+	if png.len() <= PAGE_CACHE_BYTES {
+		cache.push_back((key, png.clone()));
+	}
+	while cache.len() > 1 && (cache.len() > CACHE_LIMIT || cache.iter().map(|(_, image)| image.len()).sum::<usize>() > PAGE_CACHE_BYTES) {
 		cache.pop_front();
 	}
 	Ok(png)
@@ -189,9 +198,19 @@ pub(crate) async fn render_pdf_piece(app: &App, absolute: &Path, mtime_ms: f64, 
 		return Ok(png);
 	}
 	let number = u32::try_from(page).map_err(|_| ReadingError::Refused(404, "No such page"))?;
-	let png = Arc::new(app.pdf.render_page_piece(absolute, number, *crop, *width, *ink).await.map_err(ReadingError::Failed)?);
+	let png = Arc::new(app.pdf.render_page_piece(absolute, number, *crop, *width, *ink).await.map_err(pdf_error)?);
 	app.misc.pieces.lock().keep(key, png.clone());
 	Ok(png)
+}
+
+fn pdf_error(message: String) -> ReadingError {
+	match message.as_str() {
+		gs_pdf::TOO_LARGE => ReadingError::Refused(413, "PDF too large"),
+		gs_pdf::BUSY => ReadingError::Refused(503, "PDF reader busy; try again"),
+		"The PDF page is too large to render." => ReadingError::Refused(413, "PDF page too large"),
+		"The rendered PDF pages are too large." => ReadingError::Refused(413, "PDF pages too large"),
+		_ => ReadingError::Failed(message),
+	}
 }
 
 /// One PDF page of a file the teacher may show, as a PNG.
@@ -269,8 +288,8 @@ mod tests {
 		}
 		assert!(cache.get("a").is_none() && cache.get("b").is_some() && cache.get("c").is_some());
 		cache.keep("huge".to_owned(), Arc::new(vec![0; PIECE_CACHE_BYTES + 1]));
-		assert!(cache.get("huge").is_some() && cache.get("c").is_none(), "one picture over the limit stays alone");
-		assert_eq!(cache.bytes, PIECE_CACHE_BYTES + 1);
+		assert!(cache.get("huge").is_none() && cache.get("c").is_some(), "one picture over the limit is not cached");
+		assert!(cache.bytes <= PIECE_CACHE_BYTES);
 	}
 
 	#[test]

@@ -53,8 +53,18 @@ export function gateway({ publicOrigin, keyFile, socketPath, now = Date.now }) {
 	if (!keyFile?.startsWith("/") || !socketPath.startsWith("/")) throw new Error("Configure a private access key file and a Unix socket.");
 	let expected;
 	let expiresAt;
+	let generation = 0;
 	let rotation;
+	const active = new Set();
+	function close(entry) {
+		entry.upstream?.destroy();
+		entry.response?.destroy();
+		entry.req.destroy();
+		entry.res.destroy();
+	}
 	function rotateKey() {
+		generation++;
+		for (const entry of active) close(entry);
 		const key = randomBytes(32).toString("hex");
 		const staged = keyFile + ".tmp-" + randomBytes(8).toString("hex");
 		try {
@@ -72,7 +82,11 @@ export function gateway({ publicOrigin, keyFile, socketPath, now = Date.now }) {
 	rotateKey();
 	const authenticated = (req) => now() < expiresAt && equal(req.headers.authorization ?? "", expected);
 	const server = createServer({ requestTimeout: 60_000, headersTimeout: 10_000, maxHeaderSize: 16 * 1024 }, async (req, res) => {
-		const reply = (status, text = "") => { res.writeHead(status, { "Content-Type": "text/plain; charset=utf-8" }); res.end(text); };
+		const reply = (status, text = "") => {
+			if (res.destroyed || res.writableEnded) return;
+			res.writeHead(status, { "Content-Type": "text/plain; charset=utf-8" });
+			res.end(text);
+		};
 		res.setHeader("Cache-Control", "no-store");
 		res.setHeader("X-Content-Type-Options", "nosniff");
 		res.setHeader("Referrer-Policy", "no-referrer");
@@ -104,6 +118,13 @@ export function gateway({ publicOrigin, keyFile, socketPath, now = Date.now }) {
 			res.setHeader("WWW-Authenticate", 'Basic realm="Godspeed Study"');
 			return reply(401, "Use the private Godspeed Study access key.");
 		}
+		const session = generation;
+		const current = () => session === generation && now() < expiresAt;
+		const entry = { req, res, upstream: undefined, response: undefined };
+		active.add(entry);
+		const finished = () => active.delete(entry);
+		res.once("finish", finished);
+		res.once("close", finished);
 		const headers = Object.fromEntries(requestHeaders.filter((name) => req.headers[name] !== undefined).map((name) => [name, req.headers[name]]));
 		headers.host = "127.0.0.1:3000";
 		let abortBody;
@@ -117,15 +138,20 @@ export function gateway({ publicOrigin, keyFile, socketPath, now = Date.now }) {
 				headers["content-length"] = Buffer.byteLength(abortBody);
 			} catch { return reply(400); }
 		}
+		if (!current() || res.destroyed) return close(entry);
 		const upstream = request({ socketPath, path: target, method: req.method, headers }, async (response) => {
+			entry.response = response;
+			if (!current() || res.destroyed) return close(entry);
 			if (path === "/api/mcp-access" && req.method === "GET") {
 				try {
 					const raw = JSON.parse(await readSmall(response, 64 * 1024));
+					if (!current() || res.destroyed) return close(entry);
 					const safe = Object.fromEntries(statusFields.filter((name) => Object.hasOwn(raw, name)).map((name) => [name, raw[name]]));
 					res.writeHead(response.statusCode, { "Content-Type": "application/json" });
 					return res.end(JSON.stringify(safe));
 				} catch { return reply(502); }
 			}
+			if (!current() || res.destroyed) return close(entry);
 			for (const name of responseHeaders) {
 				if (response.headers[name] !== undefined) res.setHeader(name, response.headers[name]);
 			}
@@ -136,7 +162,12 @@ export function gateway({ publicOrigin, keyFile, socketPath, now = Date.now }) {
 			response.on("error", () => res.destroy());
 			response.pipe(res);
 		});
-		upstream.on("error", () => res.headersSent ? res.destroy() : reply(502));
+		entry.upstream = upstream;
+		upstream.on("error", () => {
+			if (res.destroyed || res.writableEnded) return;
+			if (res.headersSent) res.destroy();
+			else reply(502);
+		});
 		res.on("close", () => upstream.destroy());
 		req.on("aborted", () => upstream.destroy());
 		if (abortBody === undefined) req.pipe(upstream);

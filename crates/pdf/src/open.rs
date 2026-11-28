@@ -1,6 +1,6 @@
 //! Opening a PDF and its pages the way pdf-ops.ts and headless.ts do, with pdf.js's error texts.
 
-use std::io;
+use std::io::{self, Read};
 use std::path::Path;
 
 use gs_base::config::resolve;
@@ -8,23 +8,33 @@ use gs_base::fsx::node_error_message;
 use pdfium_render::prelude::{PdfDocument, PdfPage, PdfPageRenderRotation, PdfPoints, Pdfium, PdfiumError, PdfiumInternalError};
 
 pub(crate) const INVALID: &str = "Invalid PDF structure.";
+pub const TOO_LARGE: &str = "The PDF is too large to read.";
+const MAX_PDF_BYTES: u64 = 64 * 1024 * 1024;
+
+fn read_bounded(file: &Path, directory_message: bool) -> Result<Vec<u8>, String> {
+	let input = std::fs::File::open(file).map_err(|e| match (directory_message, e.kind()) {
+		(true, io::ErrorKind::IsADirectory) => "EISDIR: illegal operation on a directory, read".to_owned(),
+		_ => node_error_message(&e, "open", file),
+	})?;
+	let mut bytes = Vec::new();
+	input.take(MAX_PDF_BYTES + 1).read_to_end(&mut bytes).map_err(|e| match (directory_message, e.kind()) {
+		(true, io::ErrorKind::IsADirectory) => "EISDIR: illegal operation on a directory, read".to_owned(),
+		_ => node_error_message(&e, "read", file),
+	})?;
+	if bytes.len() as u64 > MAX_PDF_BYTES { return Err(TOO_LARGE.to_owned()); }
+	Ok(bytes)
+}
 
 /// pdf-ops.ts reads with `fs.promises.readFile`.
 pub(crate) fn open<'a>(pdfium: &'a Pdfium, file: &Path) -> Result<PdfDocument<'a>, String> {
-	let bytes = std::fs::read(file).map_err(|e| {
-		let syscall = if e.kind() == io::ErrorKind::IsADirectory { "read" } else { "open" };
-		node_error_message(&e, syscall, file)
-	})?;
+	let bytes = read_bounded(file, false)?;
 	parse(pdfium, bytes)
 }
 
 /// headless.ts reads with `fs.readFileSync(path.resolve(file))`, whose folder error names no path.
 pub(crate) fn open_resolved<'a>(pdfium: &'a Pdfium, file: &Path) -> Result<PdfDocument<'a>, String> {
 	let file = resolve(file);
-	let bytes = std::fs::read(&file).map_err(|e| match e.kind() {
-		io::ErrorKind::IsADirectory => "EISDIR: illegal operation on a directory, read".to_owned(),
-		_ => node_error_message(&e, "open", &file),
-	})?;
+	let bytes = read_bounded(&file, true)?;
 	parse(pdfium, bytes)
 }
 

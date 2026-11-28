@@ -10,13 +10,14 @@
 use std::ffi::OsString;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, OnceLock};
 
 use pdfium_render::prelude::Pdfium;
 use tokio::sync::oneshot;
 
 const STOPPED: &str = "The PDF reader stopped";
+pub const BUSY: &str = "The PDF reader is busy.";
 
 type Job = Box<dyn FnOnce(Result<&Pdfium, String>) + Send>;
 
@@ -48,16 +49,19 @@ impl Pdf {
 		let job: Job = Box::new(move |library| {
 			let _ = reply.send(library.and_then(work));
 		});
-		jobs()?.send((self.library.to_path_buf(), job)).map_err(|_| STOPPED.to_owned())?;
+		jobs()?.try_send((self.library.to_path_buf(), job)).map_err(|error| match error {
+			TrySendError::Full(_) => BUSY.to_owned(),
+			TrySendError::Disconnected(_) => STOPPED.to_owned(),
+		})?;
 		answer.await.unwrap_or_else(|_| Err(STOPPED.to_owned()))
 	}
 }
 
 /// The queue into the one pdfium thread, started on first use.
-fn jobs() -> Result<&'static Sender<(PathBuf, Job)>, String> {
-	static JOBS: OnceLock<Result<Sender<(PathBuf, Job)>, String>> = OnceLock::new();
+fn jobs() -> Result<&'static SyncSender<(PathBuf, Job)>, String> {
+	static JOBS: OnceLock<Result<SyncSender<(PathBuf, Job)>, String>> = OnceLock::new();
 	JOBS.get_or_init(|| {
-		let (sender, jobs) = mpsc::channel();
+		let (sender, jobs) = mpsc::sync_channel(4);
 		std::thread::Builder::new()
 			.name("pdfium".into())
 			.spawn(move || serve(jobs))

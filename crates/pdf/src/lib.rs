@@ -20,4 +20,5 @@ pub use info::{PdfInfo, PdfPageInfo, may_hold_broken_formulas};
 pub use ops::{PdfSearchHit, PdfShape};
 pub use piece::{Found, Piece, PieceLabel, PiecePart};
 pub use render::{PageCrop, RenderedPdfPage};
-pub use worker::Pdf;
+pub use open::TOO_LARGE;
+pub use worker::{BUSY, Pdf};

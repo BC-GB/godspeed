@@ -13,8 +13,9 @@ use crate::worker::Pdf;
 const DEFAULT_DPI: f64 = 150.0;
 /// @napi-rs/canvas gives a side under 1 pixel (a dpi of 0 or less) its default, 350 by 150.
 const DEFAULT_SIDES: (f64, f64) = (350.0, 150.0);
-/// Skia refuses a page image of more bytes than this, at 4 bytes a pixel.
-const MAX_BYTES: f64 = i32::MAX as f64;
+/// Leave room for pdfium's bitmap, the RGBA copy, PNG encoding and the server caches.
+const MAX_BYTES: f64 = (48 * 1024 * 1024) as f64;
+const MAX_ENCODED_BYTES: usize = 64 * 1024 * 1024;
 
 /// The most pixels a page is drawn at for a piece of it, each way.
 const MAX_PIECE_SIDE: f64 = 3200.0;
@@ -48,6 +49,7 @@ impl Pdf {
 			let doc = open_resolved(pdfium, &file)?;
 			let count = i64::from(page_count(&doc));
 			let mut out = Vec::new();
+			let mut encoded_bytes = 0usize;
 			for number in pages.into_iter().filter(|n| (1..=count).contains(n)) {
 				let number = number as u32;
 				let page = page(&doc, number)?;
@@ -57,7 +59,7 @@ impl Pdf {
 				let width = if width >= 1.0 { width } else { DEFAULT_SIDES.0 };
 				let height = if height >= 1.0 { height } else { DEFAULT_SIDES.1 };
 				if width * height * 4.0 > MAX_BYTES {
-					return Err("Create skia surface failed".to_owned());
+					return Err("The PDF page is too large to render.".to_owned());
 				}
 				let rgba = if drawn {
 					let config = PdfRenderConfig::new().set_target_size(width as i32, height as i32);
@@ -67,7 +69,12 @@ impl Pdf {
 					// pdf.js paints only the white paper on a canvas the page does not fit.
 					image::RgbaImage::from_pixel(width as u32, height as u32, image::Rgba([255; 4]))
 				};
-				out.push(RenderedPdfPage { page: number, png: encode(&rgba)? });
+				let png = encode(&rgba)?;
+				encoded_bytes = encoded_bytes.saturating_add(png.len());
+				if encoded_bytes > MAX_ENCODED_BYTES {
+					return Err("The rendered PDF pages are too large.".to_owned());
+				}
+				out.push(RenderedPdfPage { page: number, png });
 			}
 			Ok(out)
 		})
