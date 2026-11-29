@@ -62,6 +62,15 @@ test("local Study opens directly and keeps the browser request restrictions", so
 	await assert.rejects(readFile(keyFile), { code: "ENOENT" });
 });
 
+test("local Study can read Teaching instructions through the gateway", socketTest, async t => {
+	const { call } = await fixture(t, loopbackOrigin, true);
+	const instructions = "/api/settings/prompts";
+	assert.equal((await call(instructions)).body, instructions);
+	assert.equal((await call(instructions, { "sec-fetch-site": "cross-site" })).status, 403);
+	assert.equal((await call(instructions, { origin: loopbackOrigin }, "POST", "{}")).status, 404);
+	assert.equal((await call(instructions + "/voice", { origin: loopbackOrigin }, "PUT", "{}")).status, 404);
+});
+
 test("key access still challenges browsers and accepts the current Study key", socketTest, async t => {
 	const { call, keyFile } = await fixture(t, sharedOrigin, false);
 	const refused = await call("/api/spaces");
@@ -70,6 +79,7 @@ test("key access still challenges browsers and accepts the current Study key", s
 	const key = await readFile(keyFile, "utf8");
 	const authorization = "Basic " + Buffer.from(`godspeed:${key}`).toString("base64");
 	assert.equal((await call("/api/spaces", { authorization })).body, "/api/spaces");
+	assert.equal((await call("/api/settings/prompts", { authorization })).status, 404);
 	assert.equal((await call("/api/agent/health", { authorization })).status, 404);
 	assert.equal((await call("/api/agent/login", { authorization, origin: sharedOrigin }, "POST", "{}")).status, 404);
 });

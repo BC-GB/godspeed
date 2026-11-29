@@ -152,7 +152,7 @@ services:
       account-net: {condition: service_healthy}
       broker: {condition: service_healthy}
     healthcheck:
-      test: [CMD, node, -e, "const key=require('node:fs').readFileSync('/tmp/account-access-key','utf8'); const authorization='Basic '+Buffer.from('godspeed:'+key).toString('base64'); require('node:http').get({host:'127.0.0.1',port:8080,path:'/account.html',headers:{Host:process.env.LH_VIEW_HOST,Authorization:authorization}},r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"]
+      test: [CMD, node, -e, "const local=process.env.GODSPEED_LOCAL_ACCESS==='1'; const headers={Host:process.env.LH_VIEW_HOST}; if(!local)headers.Authorization='Basic '+Buffer.from('godspeed:'+require('node:fs').readFileSync('/tmp/account-access-key','utf8')).toString('base64'); require('node:http').get({host:'127.0.0.1',port:8080,path:'/account.html',headers},r=>process.exit(r.statusCode===(local?303:200)?0:1)).on('error',()=>process.exit(1))"]
       interval: 1s
       timeout: 2s
       retries: 8

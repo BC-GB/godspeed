@@ -58,6 +58,13 @@ function Read-Key([string] $Service, [string] $Path) {
     if ($key -cnotmatch '^[a-f0-9]{64}$') { throw 'The private access key is unavailable.' }
     return $key
 }
+function Get-StudyAccessMode {
+    if ($StudyAccess) { return $StudyAccess }
+    $mode = & git -C $PSScriptRoot config --local --get godspeed.studyAccess
+    if ($LASTEXITCODE -eq 1) { return 'Key' }
+    if ($LASTEXITCODE -ne 0 -or $mode -notin @('Key','Local')) { throw 'Choose Key or Local for Study access.' }
+    return $mode
+}
 
 $names = @('GODSPEED_LOCAL_ACCESS','GODSPEED_TEACHER_MODEL','LH_AUTH_IPV4','LH_API_IPV4','COMPOSE_DISABLE_ENV_FILE','COMPOSE_ENV_FILES') + @($imageVariables.Values)
 $previous = @{}
@@ -73,6 +80,10 @@ try {
         'StudyKey' { Read-Key view /tmp/study-access-key; return }
         'AccountKey' { Read-Key account /tmp/account-access-key; return }
         'OpenAccount' {
+            if ((Get-StudyAccessMode) -eq 'Local') {
+                Start-Process 'http://godspeed.localhost:3228/settings?section=teacher'
+                return
+            }
             Start-Process 'http://127.0.0.1:3229/account.html'
             Write-Output 'Unlock with user godspeed and the private access key from -Action AccountKey.'
             return
@@ -90,12 +101,7 @@ try {
         }
     }
 
-    $accessMode = $StudyAccess
-    if (-not $accessMode) {
-        $accessMode = & git -C $PSScriptRoot config --local --get godspeed.studyAccess
-        if ($LASTEXITCODE -eq 1) { $accessMode = 'Key' }
-        elseif ($LASTEXITCODE -ne 0 -or $accessMode -notin @('Key','Local')) { throw 'Choose Key or Local for Study access.' }
-    }
+    $accessMode = Get-StudyAccessMode
     if ($accessMode -eq 'Local') {
         $engineVersion = & $docker --context desktop-linux version --format '{{.Server.Version}}'
         if ($LASTEXITCODE -ne 0 -or $engineVersion -notmatch '^(\d+)\.' -or [int] $Matches[1] -lt 28) {

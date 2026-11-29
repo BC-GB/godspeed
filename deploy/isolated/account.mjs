@@ -42,7 +42,7 @@ const pages = new Set(["/account.html", "/account.js", "/style.css"]);
 const server = createServer({ requestTimeout: 12_000, maxHeaderSize: 8192 }, (req, res) => {
 	if (req.headers.host !== host) return res.writeHead(403).end();
 	const route = req.url ?? "";
-	if (localStudy && req.method === "GET" && route === "/") {
+	if (localStudy && req.method === "GET" && (route === "/" || route === "/account.html")) {
 		return res.writeHead(303, { Location: teacherPage, "Cache-Control": "no-store" }).end();
 	}
 	const callback = req.method === "GET" && route.startsWith("/auth/callback?");

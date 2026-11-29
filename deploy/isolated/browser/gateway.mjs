@@ -25,10 +25,11 @@ const postApi = [
 	/^\/api\/spaces\/[\w-]+\/files$/,
 ];
 
-function permitted(method, path) {
+function permitted(method, path, localAccess) {
 	if (method === "POST") return postApi.some((rule) => rule.test(path));
 	if (method === "PUT") return deadlineUpdate.test(path) || /^\/api\/spaces\/[\w-]+\/files\/[\w-]+$/.test(path);
 	if (method !== "GET" && method !== "HEAD") return false;
+	if (localAccess && path === "/api/settings/prompts") return true;
 	return path.startsWith("/api") ? readApi.some((rule) => rule.test(path)) : !path.startsWith("/plugin-");
 }
 
@@ -129,7 +130,7 @@ export function gateway({ publicOrigin, keyFile, socketPath, teacherSocket = "",
 		const teacherStatus = localAccess && target === "/api/agent/health" && ["GET", "POST"].includes(req.method);
 		const teacherLogin = localAccess && target === "/api/agent/login" && req.method === "POST";
 		const teacher = teacherStatus || teacherLogin;
-		if (!teacher && !permitted(req.method, path)) return reply(404);
+		if (!teacher && !permitted(req.method, path, localAccess)) return reply(404);
 		if (!authenticated(req)) {
 			res.setHeader("WWW-Authenticate", 'Basic realm="Godspeed Study"');
 			return reply(401, "Use the private Godspeed Study access key.");
