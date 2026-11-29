@@ -33,6 +33,7 @@ env:
 
 jobs:
   quality:
+    if: github.repository != 'BC-GB/godspeed'
     name: Release gates
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -96,6 +97,7 @@ jobs:
   # Speed: the draft and the four package jobs start right away, in parallel with the gates.
   # A failed gate still blocks the release: verify needs quality, and only the owner publishes.
   draft:
+    if: github.repository != 'BC-GB/godspeed'
     name: Prepare one draft
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -457,6 +459,7 @@ jobs:
   # Debug builds, so they run on their own runners beside the release builds instead of after them.
   # A failure still blocks the release: verify needs this job.
   checks:
+    if: github.repository != 'BC-GB/godspeed'
     name: Release checks (${{ matrix.platform }})
     strategy:
       fail-fast: false

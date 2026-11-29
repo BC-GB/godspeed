@@ -2,39 +2,19 @@
   <img src="docs/assets/banner.png" alt="godspeed, in alpha" width="640">
 </p>
 
-<h3 align="center">The AI agent you already use teaches you, and godspeed remembers where you got stuck.</h3>
+## Start with isolated Study
 
-<p align="center">A free, open-source study app. It runs on the Claude or ChatGPT plan you already pay for, with no API keys.</p>
+This fork’s verified package runs Godspeed Study in a browser on Windows x64 with Docker Desktop’s Linux engine. It starts signed out with provider access off. Use the approved ZIP and its bundled instructions for PDF import, citations, and notes. [Isolated Study installation](deploy/isolated/README.md)
 
-<p align="center"><b>godspeed is in alpha. Things change fast between updates.</b></p>
+## Upstream Godspeed
 
-<p align="center">
-  <a href="https://github.com/bayshores/godspeed/releases/latest/download/godspeed-mac-apple-silicon.dmg"><img src="https://img.shields.io/badge/Mac_(Apple_chip)-2a2a2a?style=for-the-badge" alt="Download for Mac with an Apple chip"></a>
-  <a href="https://github.com/bayshores/godspeed/releases/latest/download/godspeed-mac-intel.dmg"><img src="https://img.shields.io/badge/Mac_(Intel)-2a2a2a?style=for-the-badge" alt="Download for Mac with an Intel chip"></a>
-  <a href="https://github.com/bayshores/godspeed/releases/latest/download/godspeed-windows-x64-setup.exe"><img src="https://img.shields.io/badge/Windows-2a2a2a?style=for-the-badge" alt="Download for Windows"></a>
-  <a href="https://github.com/bayshores/godspeed/releases/latest/download/godspeed-linux-x64.AppImage"><img src="https://img.shields.io/badge/Linux-2a2a2a?style=for-the-badge" alt="Download for Linux"></a>
-</p>
+The screenshots and feature descriptions below show the upstream desktop app. [Official Godspeed project](https://github.com/bayshores/godspeed)
 
 <p align="center">
-  <a href="https://learnatgodspeed.com/">Website</a>&emsp;
-  <a href="#how-it-works">How it works</a>&emsp;
-  <a href="#where-it-came-from">Where it came from</a>&emsp;
-  <a href="#get-started">Get started</a>&emsp;
-  <a href="docs/development.md">Docs</a>&emsp;
-  <a href="https://github.com/bayshores/godspeed/issues">Issues</a>
+  <img src="docs/assets/lesson.gif" alt="An upstream Godspeed lesson with a deadline, a cited lecture page, and a practice question" width="1000">
 </p>
 
-<p align="center">
-  <a href="https://github.com/bayshores/godspeed/releases/latest"><img src="https://img.shields.io/github/v/release/bayshores/godspeed?label=version&color=b85c57" alt="Latest version"></a>
-  <img src="https://img.shields.io/badge/stage-alpha-b85c57" alt="Stage: alpha">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-b85c57" alt="License AGPL-3.0"></a>
-</p>
-
-<p align="center">
-  <img src="docs/assets/lesson.gif" alt="One topic of a godspeed lesson: a deadline is picked on Home, the teacher reads the lecture notes, quotes them and draws a plot, a guess on the plot is checked, a question is answered right, and the lesson stops at the end of the topic and goes back to Home" width="1000">
-</p>
-
-<p align="center"><sub>Recorded in the app on a made-up machine learning space. The teacher's replies are scripted, so a live agent takes longer to answer.</sub></p>
+<p align="center"><sub>Recorded with a scripted teacher on a sample course.</sub></p>
 
 ## What a lesson looks like
 
@@ -120,38 +100,6 @@ It isn't noticeably faster to use, it's just a lot smaller and lighter on your c
 The teacher figures out where your understanding stops, from your answers and how sure you were. It plans the steps from there to your next deadline, and each step builds on something you already get. You predict, read the explanation, then check yourself. After that you get problems where you have to pick the right idea on your own.
 
 What you learn is saved as facts linked back to the lesson they came from, so the next lesson can build on them.
-
-## Get started
-
-Download it with the buttons at the top, and it updates itself after that.
-
-- Mac needs macOS 14 or newer.
-- Claude Code needs version 2.1.330 or newer. If godspeed says it needs an update, run `claude update`.
-- Windows will say "Windows protected your PC" because the app isn't signed there. Click **More info**, then **Run anyway**.
-- Linux also has a [.deb](https://github.com/bayshores/godspeed/releases/latest/download/godspeed-linux-x64.deb) for Ubuntu 22.04 or newer and Debian 12 or newer.
-
-Open it and pick Claude Code or Codex under **Your teacher**, and godspeed checks it's installed and signed in. It runs your agent inside the app in its own `~/godspeed` folder, so it stays out of your other chats, and then you can start a lesson.
-
-<details>
-<summary>More on how godspeed runs your agent</summary>
-
-<br>
-
-- Your agent spends no tokens while you think, only once you answer. godspeed starts it without your own plugins, MCP servers and skills, which every request would otherwise carry.
-- A second session of your agent reads your files and builds the graph in the background, so the teacher stays free for you.
-- **Start command** under **Settings → Teacher** sets what godspeed runs instead of `claude` or `codex`.
-- Ask your agent to set up your spaces, and it builds them from your course files.
-- Agents can save short notes about you (like "the midterm is over") so the next one knows. You can see and delete them under **Settings → Teaching → Remembered**.
-
-</details>
-
-## Your data
-
-- It's your own agent on your own plan, so godspeed has no subscription or markup of its own.
-- Your lessons, graphs, files and settings stay on your computer as plain files you can read.
-- It isn't offline though, since your agent gets the context it needs for each task and web research fetches pages.
-- If you paste a Tavily key in Settings, your search words go to Tavily. Otherwise your agent uses its own web search.
-- The system prompts are visible and you can edit them.
 
 ## Development
 

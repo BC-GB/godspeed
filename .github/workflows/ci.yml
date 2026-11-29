@@ -247,7 +247,7 @@ jobs:
   # (docs/desktop-release.md). This starts one when they are stale or missing.
   release-cache:
     name: Warm the release caches
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.repository != 'BC-GB/godspeed' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
