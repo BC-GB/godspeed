@@ -7,11 +7,23 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { evalLine, fill, findingLine, misfit, readAnswer, sameFindings, scrolledWords, SCROLL_TO, snapName, standInAgent, widthParts } from "../../scripts/layout.mjs";
 import { boxMoved, carried, cross, cutOf, emptyBand, hollow, inkOf, lineBox, linesOf, meet, movedSince, offGap, offInset, outside, probes, roomUnder, scrollerClip, sticksOut, tightPad, tooWide } from "../../scripts/layout-page.mjs";
-import { PLAN_ORDER_SENT_BACK, SEED_CALL, WAITING_TOPIC, WRITTEN_TOPIC } from "../../scripts/layout-lessons.mjs";
+import { DESK_NOTES, PLAN_ORDER_SENT_BACK, SEED_CALL, WAITING_TOPIC, WRITTEN_TOPIC } from "../../scripts/layout-lessons.mjs";
 import { SPRING_EXAM } from "../../scripts/layout-jobs.mjs";
 import { SCREENS, widthsOf } from "../../scripts/layout-screens.mjs";
 
 const box = (left: number, top: number, right: number, bottom: number) => ({ left, top, right, bottom });
+
+function startLayoutHelper() {
+	const home = fs.mkdtempSync(path.join(os.tmpdir(), "layout-helper-"));
+	const dir = path.join(home, "layout-helper");
+	fs.mkdirSync(dir);
+	const helper = spawn(process.execPath, [path.join(import.meta.dirname, "../../scripts/layout-helper.mjs")], { env: { HOME: home }, stdio: ["pipe", "pipe", "inherit"] });
+	const close = () => {
+		helper.kill();
+		fs.rmSync(home, { recursive: true, force: true });
+	};
+	return { home, dir, helper, close };
+}
 
 describe("the page check's boxes", () => {
 	it("meet is the shared part, or null when two boxes only touch", () => {
@@ -280,8 +292,7 @@ describe("the screens", () => {
 		assert.ok(opened.some((url) => url !== "/" && !pages.some((page) => shape(page).test(url))), "no screen opens an address that is no page");
 	});
 	it("calls the tool a seed message in a panel chat names, and replies with the tool's answer word for word", async () => {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "layout-helper-"));
-		const helper = spawn(process.execPath, [path.join(import.meta.dirname, "../../scripts/layout-helper.mjs")], { env: { ...process.env, LAYOUT_HELPER_DIR: dir }, stdio: ["pipe", "pipe", "inherit"] });
+		const { helper, close } = startLayoutHelper();
 		const lines = createInterface({ input: helper.stdout })[Symbol.asyncIterator]();
 		const say = (message: object) => helper.stdin.write(`${JSON.stringify(message)}\n`);
 		type Out = { type: string; id?: string; name?: string; args?: unknown; message?: { type: string; subtype?: string; message?: { content: { type: string; text?: string }[] } } };
@@ -303,8 +314,7 @@ describe("the screens", () => {
 			assert.deepEqual(JSON.parse(Buffer.from(text, "base64url").toString("utf8")), { isError: false, texts: ['{"name":"Lab \\(x\\)"}'] });
 			assert.equal((await past((message) => message.message?.type === "result")).message?.subtype, "success");
 		} finally {
-			helper.kill();
-			fs.rmSync(dir, { recursive: true, force: true });
+			close();
 		}
 	});
 });
@@ -318,8 +328,7 @@ describe("the stand-in agent", () => {
 
 describe("the stand-in helper", () => {
 	it("plays a lesson's reply through the lesson tools and ends the turn on the question", async () => {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "layout-helper-"));
-		const helper = spawn(process.execPath, [path.join(import.meta.dirname, "../../scripts/layout-helper.mjs")], { env: { ...process.env, LAYOUT_HELPER_DIR: dir }, stdio: ["pipe", "pipe", "inherit"] });
+		const { helper, close } = startLayoutHelper();
 		const lines = createInterface({ input: helper.stdout })[Symbol.asyncIterator]();
 		const say = (message: object) => helper.stdin.write(`${JSON.stringify(message)}\n`);
 		const next = async () => JSON.parse((await lines.next()).value as string) as { type: string; message?: { type: string; subtype?: string }; name?: string; id?: string };
@@ -335,28 +344,45 @@ describe("the stand-in helper", () => {
 			message = await next();
 			assert.deepEqual([message.type, message.message?.type, message.message?.subtype], ["sdk", "result", "success"]);
 		} finally {
-			helper.kill();
-			fs.rmSync(dir, { recursive: true, force: true });
+			close();
 		}
 	});
-	it("asks to run a command once, and writes a reply's first sentence and then reads a file, when a screen asks a held lesson", async () => {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "layout-helper-"));
-		const helper = spawn(process.execPath, [path.join(import.meta.dirname, "../../scripts/layout-helper.mjs")], { env: { ...process.env, LAYOUT_HELPER_DIR: dir }, stdio: ["pipe", "pipe", "inherit"] });
+	it("uses the scoped read tool before and after streaming a held lesson's reply", { timeout: 10_000 }, async () => {
+		const { home, dir, helper, close } = startLayoutHelper();
+		const cwd = path.join(home, "godspeed-folder");
+		const notes = path.join(cwd, DESK_NOTES);
+		fs.mkdirSync(cwd);
+		fs.writeFileSync(notes, "# Graphing steps\nPlot both lines.\n");
 		const lines = createInterface({ input: helper.stdout })[Symbol.asyncIterator]();
 		const say = (message: object) => helper.stdin.write(`${JSON.stringify(message)}\n`);
-		const next = async () => JSON.parse((await lines.next()).value as string) as { type: string; tool?: string; input?: { command: string }; message?: { type: string; event?: { delta: { text: string } }; message?: { content: { type: string; text?: string; name?: string }[] } } };
+		const next = async () => JSON.parse((await lines.next()).value as string) as { type: string; id?: string; name?: string; args?: unknown; tool?: string; input?: { command: string }; message?: { type: string; event?: { delta: { text: string } }; message?: { content: { type: string; text?: string }[] } } };
 		const ask = async (request: string) => {
 			fs.writeFileSync(path.join(dir, "desk"), request);
 			while (fs.existsSync(path.join(dir, "desk"))) await new Promise((done) => setTimeout(done, 20));
 		};
+		const answer = (id: string | undefined, text: string) => say({ type: "tool_result", id, content: [{ type: "text", text }], isError: false });
+		const answerRead = async () => {
+			const read = await next();
+			assert.deepEqual([read.type, read.name, read.args], ["tool_call", "read", { path: notes, offset: 1, limit: 2 }]);
+			answer(read.id, fs.readFileSync(notes, "utf8"));
+		};
 		try {
-			say({ type: "open", session: "s1" });
+			say({ type: "open", session: "s1", cwd });
 			await next();
 			say({ type: "send", session: "s1", content: [{ type: "text", text: WAITING_TOPIC }] });
 			assert.equal((await next()).message?.type, "system");
+			const reading = ask("read");
+			const search = await next();
+			assert.equal(search.name, "search_space_files");
+			answer(search.id, "f_000000000000:1");
+			const passage = await next();
+			assert.equal(passage.name, "read_passage");
+			answer(passage.id, "Graphing quiz prep.");
+			await answerRead();
+			await reading;
 			await ask("approve");
 			await ask("approve");
-			await ask("stream");
+			const streaming = ask("stream");
 			const seen = [];
 			for (let message = await next(); message.type !== "sdk" || message.message?.type !== "stream_event"; message = await next()) seen.push(message);
 			const approvals = seen.filter((message) => message.type === "approval");
@@ -367,16 +393,15 @@ describe("the stand-in helper", () => {
 			while (message.message?.type === "stream_event") message = await next();
 			assert.deepEqual(message.message?.message?.content.map((block) => block.type), ["text"]);
 			assert.match(message.message?.message?.content[0]?.text ?? "", /^To solve an equation/);
-			assert.equal((await next()).message?.message?.content[0]?.name, "Read");
+			await answerRead();
+			await streaming;
 		} finally {
-			helper.kill();
-			fs.rmSync(dir, { recursive: true, force: true });
+			close();
 		}
 	});
 	it("answers a job with its tokens and the tool it must call, and holds the spring exam's mock until it is stopped", async () => {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "layout-helper-"));
+		const { dir, helper, close } = startLayoutHelper();
 		fs.writeFileSync(path.join(dir, "passage"), "f_000000000000:1");
-		const helper = spawn(process.execPath, [path.join(import.meta.dirname, "../../scripts/layout-helper.mjs")], { env: { ...process.env, LAYOUT_HELPER_DIR: dir }, stdio: ["pipe", "pipe", "inherit"] });
 		const lines = createInterface({ input: helper.stdout })[Symbol.asyncIterator]();
 		const say = (message: object) => helper.stdin.write(`${JSON.stringify(message)}\n`);
 		const next = async () => JSON.parse((await lines.next()).value as string) as { type: string; message?: { type: string; subtype?: string; event?: { type: string } }; name?: string; id?: string };
@@ -404,13 +429,11 @@ describe("the stand-in helper", () => {
 			say({ type: "interrupt", session: "s2" });
 			assert.deepEqual((await past("result")).message?.subtype, "error_during_execution");
 		} finally {
-			helper.kill();
-			fs.rmSync(dir, { recursive: true, force: true });
+			close();
 		}
 	});
 	it("calls the tool a seed message in a panel chat names, and replies with the tool's answer word for word", async () => {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "layout-helper-"));
-		const helper = spawn(process.execPath, [path.join(import.meta.dirname, "../../scripts/layout-helper.mjs")], { env: { ...process.env, LAYOUT_HELPER_DIR: dir }, stdio: ["pipe", "pipe", "inherit"] });
+		const { helper, close } = startLayoutHelper();
 		const lines = createInterface({ input: helper.stdout })[Symbol.asyncIterator]();
 		const say = (message: object) => helper.stdin.write(`${JSON.stringify(message)}\n`);
 		type Out = { type: string; id?: string; name?: string; args?: unknown; message?: { type: string; subtype?: string; message?: { content: { type: string; text?: string }[] } } };
@@ -432,8 +455,7 @@ describe("the stand-in helper", () => {
 			assert.deepEqual(JSON.parse(Buffer.from(text, "base64url").toString("utf8")), { isError: false, texts: ['{"name":"Lab \\(x\\)"}'] });
 			assert.equal((await past((message) => message.message?.type === "result")).message?.subtype, "success");
 		} finally {
-			helper.kill();
-			fs.rmSync(dir, { recursive: true, force: true });
+			close();
 		}
 	});
 });

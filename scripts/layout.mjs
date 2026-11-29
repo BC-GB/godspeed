@@ -223,7 +223,7 @@ function freePort() {
 }
 
 /** The folder the stand-in helper keeps its state in, and takes a screen's request from (layout-helper.mjs). */
-const HELPER_DIR = path.join(RUN, "helper");
+const HELPER_DIR = path.join(RUN, "home", "layout-helper");
 
 /** The check never runs a real agent: the stand-in `claude` and `codex` are first on the throwaway
  *  home's PATH and answer only the setup card's checks; the lessons and chats run on the stand-in
@@ -331,9 +331,6 @@ async function startApp(port, name) {
 			TMPDIR: path.join(RUN, "tmp"),
 			// Lessons and jobs play on a stand-in for the Claude helper, a debug build only.
 			LH_CLAUDE_HELPER: path.join(import.meta.dirname, "layout-helper.mjs"),
-			LAYOUT_HELPER_DIR: HELPER_DIR,
-			// A lesson's turn on the stand-in helper fails while the stand-in agent is signed out.
-			LAYOUT_AGENT_STATE: agentStateFile(path.join(RUN, "home")),
 			LH_SCREENS_CTL: ctl,
 			LH_SCREENS_OUT: out,
 			// godspeed's plugin list, made up, so the run never reads GitHub's.
@@ -526,7 +523,7 @@ async function main() {
  *  what it found in its result.json. */
 async function walkPart(mine) {
 	fs.rmSync(RUN, { recursive: true, force: true });
-	for (const dir of ["home/data", "tmp", "helper"]) fs.mkdirSync(path.join(RUN, dir), { recursive: true });
+	for (const dir of [DATA, path.join(RUN, "tmp"), HELPER_DIR]) fs.mkdirSync(dir, { recursive: true });
 	// Silent from the first page load: the run's windows are hidden, but their sounds are heard. The menu bar item stays
 	// off so a check never adds one to the owner's menu bar.
 	fs.writeFileSync(path.join(DATA, "settings.json"), JSON.stringify({ version: 3, general: { startupSound: false, sounds: false, menuBarCountdown: false } }));

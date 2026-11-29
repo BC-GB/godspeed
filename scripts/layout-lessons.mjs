@@ -31,6 +31,8 @@ export const SEED_CALL = "Layout seed call: ";
 export const FIRST_TOPIC = "Solving linear equations by graphing";
 /** The lesson whose reply the helper holds; its address sends the first message (layout-screens.mjs). */
 export const WAITING_TOPIC = "Graphing two lines to find where they cross";
+/** The file a held lesson reads from the configured godspeed folder. */
+export const DESK_NOTES = "Graphing steps.md";
 /** A lesson in the second space, which has no deadline. */
 export const SHEETLESS_TOPIC = "Git and pull requests";
 

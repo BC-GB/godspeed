@@ -8,14 +8,14 @@
  * that lesson. A turn plays the lesson's next replies: its text, then its tool calls one at a
  * time, each waiting for godspeed's answer. The turn ends when a tool ends it (a question for the
  * learner), when a reply calls no tool, or when the lesson has no reply left. Which reply each
- * lesson is at is kept in LAYOUT_HELPER_DIR, since the app is started twice and resumes its
+ * lesson is at is kept under the throwaway home, since the app is started twice and resumes its
  * sessions. A lesson that holds never ends its turn until it is stopped, and so does a turn the
  * printed homework's line (PRINTED_HOLDS) starts; the word a screen writes
  * to the `desk` file in that folder makes it read files as an agent at work would (`read`), ask
  * to run a command (`approve`), write a reply's first sentence and go back to reading under it
  * (`stream`), or write its last sentence and end the turn (`finish`).
  *
- * While the stand-in agent is signed out (the state file LAYOUT_AGENT_STATE names, layout.mjs), a
+ * While the stand-in agent is signed out (the home's `agent-state` file in layout.mjs), a
  * lesson's turn fails at once, as Claude Code's does when it isn't logged in.
  *
  * A session that is not kept is one of godspeed's background jobs: its one turn plays the fixed
@@ -34,12 +34,15 @@ import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { inDays, jobAnswer, PASSAGE, sleep } from "./layout-jobs.mjs";
-import { LESSONS, PLAN_ORDER_SENT_BACK, PRINTED_HOLDS, SEED_CALL, TALK_HOLDS, TALK_ROUND } from "./layout-lessons.mjs";
+import { DESK_NOTES, LESSONS, PLAN_ORDER_SENT_BACK, PRINTED_HOLDS, SEED_CALL, TALK_HOLDS, TALK_ROUND } from "./layout-lessons.mjs";
 
-const DIR = process.env.LAYOUT_HELPER_DIR;
+// The debug helper gets the regular agent environment, which carries the layout run's HOME.
+const HOME = process.env.HOME;
+const helperDir = HOME && path.join(HOME, "layout-helper");
+const DIR = helperDir && fs.existsSync(helperDir) && helperDir;
 const STATE = DIR && path.join(DIR, "state.json");
 const DESK = DIR && path.join(DIR, "desk");
-const AGENT_STATE = process.env.LAYOUT_AGENT_STATE;
+const AGENT_STATE = DIR && path.join(HOME, "agent-state");
 /** The passage the seed found, which lessons cite. */
 const CITED = DIR && path.join(DIR, "passage");
 
@@ -136,10 +139,21 @@ async function readPassage(session, spaceId) {
 	if (passage) await callTool(session, newCall("read_passage", { ...scope, passage_id: passage }));
 }
 
-/** Reads a file of its own, then a passage of the space's, as an agent at work would. */
+/** Reads the desk's file with the tools available to this session. */
+async function readDeskFile(session) {
+	if (session.talk) {
+		const spaceId = await layoutSpaceId(session);
+		if (spaceId) await readPassage(session, spaceId);
+		return;
+	}
+	const answer = await callTool(session, newCall("read", { path: path.join(session.cwd, DESK_NOTES), offset: 1, limit: 2 }));
+	if (!answer.stopped && answer.isError) throw new Error(`could not read the layout notes: ${textOf(answer)}`);
+}
+
+/** Reads a space passage and, in a lesson, a text file in the working folder. */
 async function readFiles(session) {
-	ownTool(session, "Read", { file_path: "notes.md" });
-	await readPassage(session);
+	if (!session.talk) await readPassage(session);
+	if (!session.stopped) await readDeskFile(session);
 }
 
 /** Asks to run a command, and leaves the card on the desk until the learner answers it. */
@@ -169,13 +183,13 @@ async function writeWords(session, text) {
 	sdk(session.key, { type: "assistant", message: { content: [{ type: "text", text }] } });
 }
 
-/** Writes a reply's first sentence word by word, once, then reads a file of its own: a step after
+/** Writes a reply's first sentence word by word, once, then reads the desk's file: a step after
  *  the words, so the page shows a reply half written with the desk's steps still there. */
 async function writeThenRead(session) {
 	if (session.wrote) return;
 	session.wrote = true;
 	await writeWords(session, FIRST_SENTENCE);
-	ownTool(session, "Read", { file_path: "notes.md" });
+	if (!session.stopped) await readDeskFile(session);
 }
 
 /** Writes the reply's last sentence, once, and ends the turn with it: the reply is finished. */
@@ -190,6 +204,11 @@ const ROUND_SPACE = "Lab Algebra";
 const ROUND_HOMEWORK = "Homework 7: slopes";
 const ROUND_REPLY = "Lab Algebra is up to date.";
 const answerOf = (answer) => (answer.stopped ? {} : JSON.parse(textOf(answer) || "{}"));
+
+async function layoutSpaceId(session) {
+	const spaces = await callTool(session, newCall("list_spaces", {}));
+	return answerOf(spaces).spaces?.find((space) => space.name === ROUND_SPACE)?.id;
+}
 
 /** Adds a homework to the space in the round, and reads the space for its id. */
 async function addHomework(session) {
@@ -258,8 +277,7 @@ async function playJob(session, texts) {
 /** The teacher's round in a panel chat: it reads the space as an agent would (four steps) and
  *  searches the web, then holds until a screen's `done`. */
 async function playRound(session) {
-	const spaces = await callTool(session, newCall("list_spaces", {}));
-	session.space = answerOf(spaces).spaces?.find((space) => space.name === ROUND_SPACE)?.id ?? "";
+	session.space = (await layoutSpaceId(session)) ?? "";
 	await callTool(session, newCall("read_space", { space_id: session.space }));
 	await readPassage(session, session.space);
 	ownTool(session, "WebSearch", { query: "lab algebra homework 7" });
@@ -337,7 +355,7 @@ function open(message) {
 	const native = resume ?? randomUUID();
 	const job = message.persist === false ? { tools: (message.tools ?? []).map((tool) => tool.name), cwd: message.cwd } : null;
 	const talk = (message.systemPrompt ?? "").includes(TALK_KEY);
-	const session = { key, native, job, talk, lesson: stands[native] ? { ...stands[native] } : null, passage: null, cancel: null, stopped: false, closed: false, turns: Promise.resolve() };
+	const session = { key, native, job, talk, cwd: message.cwd, lesson: stands[native] ? { ...stands[native] } : null, passage: null, cancel: null, stopped: false, closed: false, turns: Promise.resolve() };
 	sessions.set(key, session);
 	write({ type: "opened", session: key, nativeId: native });
 }

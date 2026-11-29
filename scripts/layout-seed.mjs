@@ -27,6 +27,7 @@ import {
 	CODE_CHOICES_TOPIC,
 	CODE_WRITE_TOPIC,
 	CONCLUDED_TOPIC,
+	DESK_NOTES,
 	DISCARDED_TOPIC,
 	EXPLAINED_TOPIC,
 	FIRST_TOPIC,
@@ -117,8 +118,8 @@ function listVaults(dataDir) {
 }
 
 /**
- * Writes the made-up data into the running app. `helperDir` is the stand-in helper's folder
- * (LAYOUT_HELPER_DIR), where the passage the lessons cite is left. `page.fetch(path, init)` runs
+ * Writes the made-up data into the running app. `helperDir` is the stand-in helper's folder,
+ * where the passage the lessons cite is left. `page.fetch(path, init)` runs
  * fetch in the window, as the page itself would, and answers the status; `page.json` and `page.jsonAll`
  * answer what a GET (or several, in one run) returns. `log` keeps a line per
  * step. Answers the ids the screens' addresses use, and the seed's own chat (`seedChat`).
@@ -182,6 +183,7 @@ export async function seed(dataDir, helperDir, page, log) {
 	for (const name of [MIDTERM, QUIZ, REVIEW_QUIZ, SPRING_EXAM]) await agent.call("update_space_deadline", { space_id: space.id, deadline_id: deadlineNamed(name), about_file_id: aboutId });
 	// Put fixtures in the layout app's working folder so the seed's Talk session can import them.
 	const { folder: godspeedFolder } = await page.json("/api/agent-folder");
+	fs.writeFileSync(path.join(godspeedFolder, DESK_NOTES), "# Graphing steps\nPlot both lines and mark where they cross.\n");
 	const importDir = fs.mkdtempSync(path.join(godspeedFolder, "layout-files-"));
 	const copyFixture = (fixture) => {
 		const copy = path.join(importDir, path.basename(fixture));
