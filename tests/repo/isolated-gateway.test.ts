@@ -71,6 +71,33 @@ test("local Study can read Teaching instructions through the gateway", socketTes
 	assert.equal((await call(instructions + "/voice", { origin: loopbackOrigin }, "PUT", "{}")).status, 404);
 });
 
+test("local Study forwards its Settings controls to the server", socketTest, async t => {
+	const { call } = await fixture(t, loopbackOrigin, true);
+	const local = { origin: loopbackOrigin };
+	const prompt = "/api/settings/prompts/shared/10-voice.md";
+	const writes = [
+		["PATCH", "/api/settings/general", '{"sounds":false}'],
+		["PUT", "/api/settings/appearance", '{"background":"#0d1320"}'],
+		["PUT", "/api/settings/agent", '{"rules":{"voice":["Use examples."]}}'],
+		["PUT", "/api/settings/graph", '{"enabled":false}'],
+		["PUT", prompt, '{"text":"Use examples."}'],
+		["DELETE", prompt],
+		["POST", "/api/rules", '{"action":"remove"}'],
+		["DELETE", "/api/agent-notes?id=note_test"],
+	] as const;
+	for (const [method, path, body] of writes) {
+		assert.equal((await call(path, local, method, body)).body, path);
+		assert.equal((await call(path, {}, method, body)).status, 403);
+	}
+	assert.equal((await call("/api/rules")).body, "/api/rules");
+	assert.equal((await call("/api/agent-notes")).body, "/api/agent-notes");
+	assert.equal((await call("/api/settings/appearance", { origin: sharedOrigin }, "PUT", "{}")).status, 403);
+	assert.equal((await call("/api/settings/providers", local, "PUT", "{}")).status, 404);
+	assert.equal((await call("/api/agent-folder", local, "PATCH", "{}")).status, 404);
+	assert.equal((await call("/api/web-search/key", local, "PUT", "{}")).status, 404);
+	assert.equal((await call("/api/plugins", local, "POST", "{}")).status, 404);
+});
+
 test("key access still challenges browsers and accepts the current Study key", socketTest, async t => {
 	const { call, keyFile } = await fixture(t, sharedOrigin, false);
 	const refused = await call("/api/spaces");
@@ -80,6 +107,7 @@ test("key access still challenges browsers and accepts the current Study key", s
 	const authorization = "Basic " + Buffer.from(`godspeed:${key}`).toString("base64");
 	assert.equal((await call("/api/spaces", { authorization })).body, "/api/spaces");
 	assert.equal((await call("/api/settings/prompts", { authorization })).status, 404);
+	assert.equal((await call("/api/settings/appearance", { authorization, origin: sharedOrigin }, "PUT", "{}")).status, 404);
 	assert.equal((await call("/api/agent/health", { authorization })).status, 404);
 	assert.equal((await call("/api/agent/login", { authorization, origin: sharedOrigin }, "POST", "{}")).status, 404);
 });

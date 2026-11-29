@@ -18,6 +18,8 @@ const readApi = [
 	/^\/api\/spaces\/[\w-]+\/vault-notes$/,
 ];
 const deadlineUpdate = /^\/api\/spaces\/[\w-]+\/deadlines\/[\w-]+$/;
+const settingsSection = /^\/api\/settings\/(agent|appearance|graph)$/;
+const promptSegment = /^\/api\/settings\/prompts\/(?:[\w-]+\/)?[\w.-]+\.md$/;
 const postApi = [
 	/^\/api\/(chat|chats|spaces)$/,
 	/^\/api\/activity\/abort$/,
@@ -26,10 +28,16 @@ const postApi = [
 ];
 
 function permitted(method, path, localAccess) {
+	if (localAccess) {
+		if (method === "PATCH" && path === "/api/settings/general") return true;
+		if (method === "PUT" && (settingsSection.test(path) || promptSegment.test(path))) return true;
+		if (method === "DELETE" && (promptSegment.test(path) || path === "/api/agent-notes")) return true;
+		if (method === "POST" && path === "/api/rules") return true;
+	}
 	if (method === "POST") return postApi.some((rule) => rule.test(path));
 	if (method === "PUT") return deadlineUpdate.test(path) || /^\/api\/spaces\/[\w-]+\/files\/[\w-]+$/.test(path);
 	if (method !== "GET" && method !== "HEAD") return false;
-	if (localAccess && path === "/api/settings/prompts") return true;
+	if (localAccess && ["/api/settings/prompts", "/api/rules", "/api/agent-notes"].includes(path)) return true;
 	return path.startsWith("/api") ? readApi.some((rule) => rule.test(path)) : !path.startsWith("/plugin-");
 }
 
