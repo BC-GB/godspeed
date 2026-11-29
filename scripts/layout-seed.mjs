@@ -180,10 +180,17 @@ export async function seed(dataDir, helperDir, page, log) {
 	await agent.call("add_space_file", { space_id: space.id, kind: "info", name: "What the quizzes are like.md", text: "# What the quizzes are like\n\nShort written answers, a few lines of code, and one graph to read. Calculators are not allowed." });
 	const aboutId = (await agent.json("read_space", { space_id: space.id, files: true })).files.find((file) => file.name === "What the quizzes are like.md").id;
 	for (const name of [MIDTERM, QUIZ, REVIEW_QUIZ, SPRING_EXAM]) await agent.call("update_space_deadline", { space_id: space.id, deadline_id: deadlineNamed(name), about_file_id: aboutId });
-	const worksheet = (await agent.json("add_space_file", { space_id: space.id, kind: "info", path: WORKSHEET })).file;
-	// The worksheet's source: a .tex with its name, so the two are one row on Files. It is never read, so no job starts for it.
-	// Written beside the data folder, as a file added by text is always Markdown.
-	const worksheetTex = path.join(path.dirname(dataDir), "worksheet.tex");
+	// Put fixtures in the layout app's working folder so the seed's Talk session can import them.
+	const { folder: godspeedFolder } = await page.json("/api/agent-folder");
+	const importDir = fs.mkdtempSync(path.join(godspeedFolder, "layout-files-"));
+	const copyFixture = (fixture) => {
+		const copy = path.join(importDir, path.basename(fixture));
+		fs.copyFileSync(fixture, copy);
+		return copy;
+	};
+	const worksheet = (await agent.json("add_space_file", { space_id: space.id, kind: "info", path: copyFixture(WORKSHEET) })).file;
+	// Give the worksheet's .tex source the same stem so both appear in one row on Files.
+	const worksheetTex = path.join(importDir, "worksheet.tex");
 	fs.writeFileSync(worksheetTex, "\\documentclass{article}\n\\begin{document}\nHomework 6\n\\end{document}\n");
 	await agent.call("add_space_file", { space_id: space.id, kind: "info", path: worksheetTex });
 	await agent.call("update_space_deadline", { space_id: space.id, deadline_id: deadlineNamed(HOMEWORK_PRINTED), assignment_file_id: worksheet.id });
@@ -193,7 +200,7 @@ export async function seed(dataDir, helperDir, page, log) {
 	const homeworkMany = await homeworkLesson(HOMEWORK_MANY);
 	// The lesson on files starts as the teacher's start_lesson starts one, on the quiz with its key.
 	const quizFiles = [];
-	for (const name of QUIZ_FILE_NAMES) quizFiles.push((await agent.json("add_space_file", { space_id: space.id, kind: "info", path: path.join(FIXTURES, name) })).file.id);
+	for (const name of QUIZ_FILE_NAMES) quizFiles.push((await agent.json("add_space_file", { space_id: space.id, kind: "info", path: copyFixture(path.join(FIXTURES, name)) })).file.id);
 	const filesLesson = (await agent.json("start_lesson", { space_id: space.id, file_ids: quizFiles })).lessonId;
 	const written = (await agent.json("start_lesson", { topic: WRITTEN_TOPIC, space_id: space.id })).lessonId;
 	const startLesson = async (topic) => (await agent.json("start_lesson", { topic, space_id: space.id })).lessonId;
@@ -279,7 +286,6 @@ export async function seed(dataDir, helperDir, page, log) {
 	const quiz = deadlineNamed(QUIZ);
 	const reviewQuiz = deadlineNamed(REVIEW_QUIZ);
 	const sheetOf = (deadlineId) => `/api/spaces/${space.id}/deadlines/${deadlineId}/cheat-sheet`;
-	const { folder: godspeedFolder } = await page.json("/api/agent-folder");
 	const importSheet = async (deadlineId, fixture, pages, version) => {
 		const url = sheetOf(deadlineId);
 		const { sheet } = await page.json(url);
