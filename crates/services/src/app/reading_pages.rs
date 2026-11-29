@@ -355,9 +355,13 @@ mod tests {
 		let app = test_app(&root);
 		let space = app.stores.spaces.create_space(&json!({ "name": "Course" })).unwrap();
 		let id = space["id"].as_str().unwrap();
-		let path = app.stores.spaces.files_dir(id).unwrap().join("reading.txt");
+		let file = json!({
+			"id": "f_123456789abc", "origin": "copied", "name": "reading.txt", "path": "f_123456789abc/reading.txt",
+			"kind": "study", "contentFp": "", "status": "ready", "addedAt": space["createdAt"]
+		});
+		let path = app.stores.spaces.files_dir(id).unwrap().join(file["path"].as_str().unwrap());
 		crate::app::disk::write_file_atomic(&path, "Course reading").unwrap();
-		app.stores.spaces.save_files(id, vec![json!({ "id": "f_123456789abc", "name": "reading.txt", "path": "reading.txt", "origin": "copied" })], &[]).unwrap();
+		app.stores.spaces.save_files(id, vec![file], &[]).unwrap();
 
 		let shown = reading_document(&app, &path.to_string_lossy()).await.unwrap();
 		assert_eq!(shown, json!({ "kind": "text", "text": "Course reading" }));
