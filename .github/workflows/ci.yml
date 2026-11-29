@@ -121,8 +121,15 @@ jobs:
           launch
           study_key=$(launch -Action StudyKey)
           [[ "$study_key" =~ ^[a-f0-9]{64}$ ]]
-          curl --fail --silent --show-error --max-time 5 --resolve godspeed.localhost:3228:127.0.0.1 \
-            http://godspeed.localhost:3228/unlock >/dev/null
+          study_get() {
+            curl --fail --silent --show-error --max-time 5 --resolve godspeed.localhost:3228:127.0.0.1 \
+              --user "godspeed:$study_key" "$@"
+          }
+          page=$(study_get http://godspeed.localhost:3228/)
+          [[ "$page" == *'id="root"'* ]]
+          worker_type=$(study_get --output /dev/null --write-out '%{content_type}' \
+            http://godspeed.localhost:3228/pdfjs/pdf.worker.min.mjs)
+          [[ "$worker_type" == 'text/javascript; charset=utf-8' ]]
 
   desktop:
     name: Desktop (${{ matrix.platform }})

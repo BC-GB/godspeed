@@ -28,9 +28,9 @@ ENV CARGO_HOME=/cargo CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse CARGO_BUILD_JOB
 WORKDIR /source
 COPY . .
 RUN cargo fetch --locked --target x86_64-unknown-linux-gnu
-RUN --network=none --mount=type=cache,id=godspeed-linux-amd64-rust-target,target=/source/target,sharing=locked \
-    cargo build --frozen --release --target x86_64-unknown-linux-gnu -p gs-server --bin godspeed-server \
- && install -Dm0555 /source/target/x86_64-unknown-linux-gnu/release/godspeed-server /out/godspeed-server
+RUN --network=none cargo build --frozen --release --target x86_64-unknown-linux-gnu -p gs-server --bin godspeed-server \
+ && install -Dm0555 /source/target/x86_64-unknown-linux-gnu/release/godspeed-server /out/godspeed-server \
+ && rm -rf /source/target
 
 FROM debian AS browser-build
 RUN apt-get -o APT::Update::Error-Mode=any update \
@@ -69,7 +69,7 @@ RUN --network=none mkdir /upstream \
 FROM node AS broker
 WORKDIR /broker-code
 COPY --from=broker-source /upstream/server.mjs /upstream/subscription.mjs /upstream/subscription-transport.mjs \
-    /upstream/egress.mjs /upstream/admin.mjs /upstream/mock.mjs /upstream/view.mjs /upstream/check-view-stack.mjs \
+    /upstream/egress.mjs /upstream/admin.mjs /upstream/view.mjs \
     /upstream/index.html /upstream/client.js /upstream/account.html /upstream/account.js /upstream/style.css ./
 RUN --network=none mkdir /broker /control /state /app-ipc /view-secret /subscription /policy /egress \
  && chown node:node /broker /control /state /app-ipc /view-secret /subscription /policy /egress
