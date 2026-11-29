@@ -48,9 +48,10 @@ export function AgentSetupProvider({ children }: { children: ReactNode }) {
 	if (!again && answer !== settled) setSettled(answer);
 	const health = again ? settled : answer;
 	const [wasAskable, setWasAskable] = useState<boolean | null>(null);
-	const askable = answered(health) ? !cantRun(health) : wasAskable;
-	if (askable !== wasAskable) setWasAskable(askable);
-	const { value: rawModels } = useServerResource<unknown>(askable ? "/api/agent/models" : null, { on: { "agent-health": true } });
+	const desktopAskable = answered(health) ? !cantRun(health) : wasAskable;
+	if (desktopAskable !== wasAskable) setWasAskable(desktopAskable);
+	const askable = isolatedTutor ? isolatedTutor === "enabled" : desktopAskable;
+	const { value: rawModels } = useServerResource<unknown>(!isolatedTutor && desktopAskable ? "/api/agent/models" : null, { on: { "agent-health": true } });
 	const models = useMemo(() => readAgentModels(rawModels), [rawModels]);
 	// What an `agent-update` event told, for the agent it was told for.
 	const [told, setTold] = useState<{ agent: string; update: AgentUpdate } | null>(null);

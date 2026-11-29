@@ -37,6 +37,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { createPortal } from "react-dom";
 import { useLocation } from "react-router";
 import { useServerEvent } from "@/frontend/components/server-events";
+import { useAgentSetup } from "@/frontend/components/agent-setup/agent-setup-context";
 import { useDoneSound } from "./use-done-sound";
 import { useTurnsRunning } from "@/frontend/components/turns-running";
 import { useActivity } from "@/frontend/components/activity-dock";
@@ -78,6 +79,7 @@ export function useTeacherLesson(working: boolean, draft: boolean): void {
 
 export function TeacherProvider({ children }: { children: ReactNode }) {
 	const name = useSettings().teacherName;
+	const { isolatedTutor } = useAgentSetup();
 	const turnsRunning = useTurnsRunning();
 	const { feed } = useActivity();
 	const spaces = useSpaces();
@@ -188,10 +190,10 @@ export function TeacherProvider({ children }: { children: ReactNode }) {
 	const [askLine, setAskLine] = useState<string | null>(null);
 	const ask = useCallback(
 		(line: string) => {
-			setAskLine(line);
+			setAskLine(isolatedTutor && isolatedTutor !== "enabled" ? null : line);
 			showPanel();
 		},
-		[showPanel],
+		[isolatedTutor, showPanel],
 	);
 	useEffect(() => {
 		if (!panelOpen) setAskLine(null);

@@ -77,10 +77,11 @@ export function JobFailure({ children }: { children: ReactNode }) {
 
 /** The compact card where a job failed (see useCompactShown), and the teacher panel's foot. */
 export function AgentCompact({ className }: { className?: string }) {
-	const { health, update } = useAgentSetup();
+	const { health, isolatedTutor, update } = useAgentSetup();
 	useReadySound();
 	const action = useGuardedAction();
-	const said = compact(health, update);
+	const account = isolatedTutor && isolatedTutor !== "enabled" ? tutorAccountRow(isolatedTutor) : null;
+	const said = account ? { sentence: account.fact ?? account.name, row: account } : compact(health, update);
 	if (!said) return null;
 	return (
 		// The code field stands out of the card's well.

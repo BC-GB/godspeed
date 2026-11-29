@@ -24,6 +24,7 @@ const { SettingsPage } = await import("../../src/frontend/components/settings/se
 const { AgentFolderProvider } = await import("../../src/frontend/components/agent-folder/agent-folder-context.tsx");
 const { AgentSetupProvider } = await import("../../src/frontend/components/agent-setup/agent-setup-context.tsx");
 const { JobFailure } = await import("../../src/frontend/components/agent-setup/agent-card.tsx");
+const { SetupFoot } = await import("../../src/frontend/components/teacher/setup-foot.tsx");
 const { DoneStep } = await import("../../src/frontend/components/onboarding/done-step.tsx");
 const { TeacherContext } = await import("../../src/frontend/components/teacher/teacher-context.ts");
 type TeacherApi = NonNullable<React.ContextType<typeof TeacherContext>>;
@@ -212,6 +213,19 @@ describe("Settings › Teacher", () => {
 });
 
 describe("the compact card", () => {
+	it("the local tutor explains a lock in the Teacher panel and enables writing when ready", async () => {
+		health = { isolatedTutor: "spendingLocked" };
+		await mounted(<SetupFoot><textarea data-testid="test-composer" /></SetupFoot>, async () => {
+			assert.match(text("agent-compact")!, /Tutor is locked to prevent charges/);
+			assert.equal(q("panel-setup-other"), null);
+			assert.ok(q("test-composer")?.closest("[inert]"));
+			health = { isolatedTutor: "enabled" };
+			fire("agent-health", {});
+			await settle();
+			assert.equal(q("test-composer")?.closest("[inert]"), null);
+		});
+	});
+
 	function Failed() {
 		return (
 			<JobFailure>

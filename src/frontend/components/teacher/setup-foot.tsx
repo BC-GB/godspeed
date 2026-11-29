@@ -25,8 +25,9 @@ export function useAskable(): boolean | null {
  * answers, neither shows.
  */
 export function SetupFoot({ children }: { children: ReactNode }) {
-	const { health } = useAgentSetup();
+	const { health, isolatedTutor } = useAgentSetup();
 	const askable = useAskable();
+	const hasFailure = isolatedTutor ? askable === false : answered(health) && cantRun(health);
 	const line = useFold(askable === false);
 	// The line under the held words never sees the agent come ready.
 	useReadySound();
@@ -37,7 +38,7 @@ export function SetupFoot({ children }: { children: ReactNode }) {
 					<div>
 						<div data-state={line.state} className={cn("flex flex-col gap-1 px-[18px] pt-2.5 pb-[18px]", line.state === "closed" && "lh-fade")}>
 							{/* Its words stay while it folds away, and while the other agent's first check runs. */}
-							<HeldSetup hold={!(answered(health) && cantRun(health))}>
+							<HeldSetup hold={!hasFailure}>
 								<AgentCompact className="min-h-[52px] justify-center" />
 								<OtherAgent />
 							</HeldSetup>
@@ -61,9 +62,10 @@ export function SetupFoot({ children }: { children: ReactNode }) {
 
 /** The other agent, as a plain word: a pick checks that one instead. */
 function OtherAgent() {
-	const { health } = useAgentSetup();
+	const { health, isolatedTutor } = useAgentSetup();
 	const { pick } = useAgentFolderView();
 	const action = useGuardedAction();
+	if (isolatedTutor) return null;
 	const other = health?.agent === "codex" ? "claude" : "codex";
 	return (
 		<div className="flex min-h-9 flex-col items-end justify-center gap-1">
