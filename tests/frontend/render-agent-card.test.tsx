@@ -61,7 +61,10 @@ beforeEach(() => {
 	globalThis.fetch = (async (url: string, init?: RequestInit) => {
 		const path = String(url);
 		if (init?.method) sent.push(`${init.method} ${path} ${String(init.body ?? "")}`);
-		if (path === "/api/agent/login") return Response.json({ url: "https://claude.ai/oauth" });
+		if (path === "/api/agent/login") {
+			if ("isolatedTutor" in health) return Response.json({ error: "Couldn't open ChatGPT sign-in. Try again." }, { status: 503 });
+			return Response.json({ url: "https://claude.ai/oauth" });
+		}
 		if (path.startsWith("/api/agent/health")) return Response.json(health);
 		if (path.startsWith("/api/agent/models")) return Response.json({ agent: "claude", models: [{ id: "default", name: "Default (Opus)", default: true }, { id: "sonnet", name: "Sonnet", default: false }] });
 		if (path.startsWith("/api/agent-folder")) return Response.json(FOLDER);
@@ -114,6 +117,24 @@ const settings = (
 );
 
 describe("Settings › Teacher", () => {
+	it("connects ChatGPT from local Study and shows the account and tutor status", async () => {
+		health = { isolatedTutor: "signedOut" };
+		await mounted(settings, async () => {
+			assert.equal(q("agent-card-agent"), null);
+			assert.equal(q("agent-row-version"), null);
+			assert.equal(q("agent-start-command-row"), null);
+			assert.ok(q("teacher-name"));
+			await click(keyNamed("Connect ChatGPT")!);
+			assert.ok(sent.includes("POST /api/agent/login {}"));
+			assert.match(text("agent-card")!, /Couldn't open ChatGPT sign-in/);
+			health = { isolatedTutor: "spendingLocked" };
+			fire("agent-health", {});
+			await settle();
+			assert.equal(keyNamed("Connect ChatGPT"), null);
+			assert.equal(text("agent-row-account-fact"), "Connected to ChatGPT. Tutor is locked to prevent charges.");
+		});
+	});
+
 	it("holds the card, titled Your teacher, then the name, the folder and the start command", async () => {
 		await mounted(settings, async () => {
 			assert.equal(q("settings-nav-teacher")?.getAttribute("aria-current"), "true");

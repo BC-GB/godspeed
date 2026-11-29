@@ -34,6 +34,7 @@ services:
       - subscription:/subscription
       - policy:/policy
       - tunnel:/egress
+      - teacher:/teacher
   study:
     <<: *restricted
     image: "${GODSPEED_STUDY_IMAGE:-godspeed-build-required:study}"
@@ -61,13 +62,14 @@ services:
     network_mode: service:view-net
     tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=4m"]
     environment:
-      GODSPEED_PUBLIC_ORIGIN: "http://godspeed.localhost:3228"
+      GODSPEED_PUBLIC_ORIGIN: &study-origin "http://godspeed.localhost:3228"
       GODSPEED_LOCAL_ACCESS: "${GODSPEED_LOCAL_ACCESS:-0}"
     depends_on:
       study: {condition: service_healthy}
       view-net: {condition: service_healthy}
     volumes:
       - browser:/browser:ro
+      - teacher:/teacher:ro
     healthcheck:
       test: [CMD, node, -e, "const host=new URL(process.env.GODSPEED_PUBLIC_ORIGIN).host; const path=process.env.GODSPEED_LOCAL_ACCESS==='1'?'/api/boot':'/unlock'; require('node:http').get({host:'127.0.0.1',port:8080,path,headers:{Host:host}},r=>process.exit(r.statusCode===200?0:1))"]
       interval: 1s
@@ -138,9 +140,14 @@ services:
     network_mode: service:account-net
     command: [node, /setup/account.mjs]
     tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=4m"]
-    environment: {LH_VIEW_HOST: "127.0.0.1:3229"}
+    environment:
+      LH_VIEW_HOST: "127.0.0.1:3229"
+      GODSPEED_PUBLIC_ORIGIN: *study-origin
+      GODSPEED_LOCAL_ACCESS: "${GODSPEED_LOCAL_ACCESS:-0}"
+      GODSPEED_TEACHER_MODEL: "${GODSPEED_TEACHER_MODEL:-}"
     volumes:
       - control:/control:ro
+      - teacher:/teacher
     depends_on:
       account-net: {condition: service_healthy}
       broker: {condition: service_healthy}
@@ -160,6 +167,7 @@ volumes:
   subscription:
   policy:
   tunnel:
+  teacher:
 
 networks:
   study-view:

@@ -48,7 +48,7 @@ async function readSmall(stream, limit) {
 	return Buffer.concat(chunks).toString("utf8");
 }
 
-export function gateway({ publicOrigin, keyFile, socketPath, localAccess = false, now = Date.now }) {
+export function gateway({ publicOrigin, keyFile, socketPath, teacherSocket = "", localAccess = false, now = Date.now }) {
 	const origin = new URL(publicOrigin);
 	const loopback = origin.hostname === "godspeed.localhost" || origin.hostname === "127.0.0.1";
 	if (origin.origin !== publicOrigin || (origin.protocol !== "https:" && (origin.protocol !== "http:" || !loopback))) throw new Error("Use an HTTPS origin or a loopback origin.");
@@ -99,9 +99,12 @@ export function gateway({ publicOrigin, keyFile, socketPath, localAccess = false
 		res.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; frame-src 'self' blob: data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'");
 		if (req.headers.host !== origin.host || (req.headers.origin && req.headers.origin !== origin.origin)) return reply(403);
 		if (localAccess && ("forwarded" in req.headers || "x-forwarded-for" in req.headers || "x-forwarded-host" in req.headers)) return reply(403);
-		if (req.headers["sec-fetch-site"] && !["same-origin", "none"].includes(req.headers["sec-fetch-site"])) return reply(403);
-		if (!["GET", "HEAD"].includes(req.method) && req.headers.origin !== origin.origin) return reply(403);
 		const target = req.url ?? "";
+		// The OpenAI callback returns here as a top-level browser navigation.
+		const fromSignIn = localAccess && req.method === "GET" && target === "/settings?section=teacher" && !req.headers.origin &&
+			req.headers["sec-fetch-mode"] === "navigate" && req.headers["sec-fetch-dest"] === "document";
+		if (!fromSignIn && req.headers["sec-fetch-site"] && !["same-origin", "none"].includes(req.headers["sec-fetch-site"])) return reply(403);
+		if (!["GET", "HEAD"].includes(req.method) && req.headers.origin !== origin.origin) return reply(403);
 		const path = target.split("?", 1)[0];
 		if (!/^\/(?!\/)[a-zA-Z0-9_.\/@+,-]*$/.test(path) || path.split("/").some((segment) => segment === "." || segment === "..")) return reply(400);
 		const size = Number(req.headers["content-length"] ?? "0");
@@ -123,7 +126,10 @@ export function gateway({ publicOrigin, keyFile, socketPath, localAccess = false
 			res.writeHead(303, { Location: "/unlock" });
 			return res.end();
 		}
-		if (!permitted(req.method, path)) return reply(404);
+		const teacherStatus = localAccess && target === "/api/agent/health" && ["GET", "POST"].includes(req.method);
+		const teacherLogin = localAccess && target === "/api/agent/login" && req.method === "POST";
+		const teacher = teacherStatus || teacherLogin;
+		if (!teacher && !permitted(req.method, path)) return reply(404);
 		if (!authenticated(req)) {
 			res.setHeader("WWW-Authenticate", 'Basic realm="Godspeed Study"');
 			return reply(401, "Use the private Godspeed Study access key.");
@@ -139,9 +145,25 @@ export function gateway({ publicOrigin, keyFile, socketPath, localAccess = false
 		};
 		res.once("finish", finished);
 		res.once("close", finished);
-		const headers = Object.fromEntries(requestHeaders.filter((name) => req.headers[name] !== undefined).map((name) => [name, req.headers[name]]));
+		const headers = teacher ? {} : Object.fromEntries(requestHeaders.filter((name) => req.headers[name] !== undefined).map((name) => [name, req.headers[name]]));
 		headers.host = "127.0.0.1:3000";
 		let checkedBody;
+		const teacherUnavailable = () => {
+			res.writeHead(teacherStatus ? 200 : 503, { "Content-Type": "application/json" });
+			res.end(JSON.stringify(teacherStatus ? { isolatedTutor: "unavailable" } : { error: "ChatGPT sign-in is unavailable. Try again." }));
+		};
+		if (teacher) {
+			if (req.method === "POST") {
+				if (size > 64 || req.headers["content-type"] !== "application/json") return reply(400);
+				try {
+					const value = JSON.parse(await readSmall(req, 64));
+					if (value === null || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 0) return reply(400);
+				} catch { return reply(400); }
+			} else if (size !== 0) return reply(400);
+			if (!current() || res.destroyed) return close(entry);
+			if (!teacherSocket) return teacherUnavailable();
+			checkedBody = "";
+		}
 		const abort = path === "/api/activity/abort" && req.method === "POST";
 		const toggle = deadlineUpdate.test(path) && req.method === "PUT";
 		if (abort || toggle) {
@@ -162,7 +184,10 @@ export function gateway({ publicOrigin, keyFile, socketPath, localAccess = false
 			} catch { return reply(400); }
 		}
 		if (!current() || res.destroyed) return close(entry);
-		const upstream = request({ socketPath, path: target, method: req.method, headers }, (response) => {
+		const options = teacher
+			? { socketPath: teacherSocket, path: teacherStatus ? "/status" : "/login", method: teacherStatus ? "GET" : "POST", headers: { "content-length": 0 }, agent: false }
+			: { socketPath, path: target, method: req.method, headers };
+		const upstream = request(options, (response) => {
 			entry.response = response;
 			if (!current() || res.destroyed) return close(entry);
 
@@ -177,9 +202,11 @@ export function gateway({ publicOrigin, keyFile, socketPath, localAccess = false
 			response.pipe(res);
 		});
 		entry.upstream = upstream;
+		if (teacher) upstream.setTimeout(16_000, () => upstream.destroy());
 		upstream.on("error", () => {
 			if (res.destroyed || res.writableEnded) return;
 			if (res.headersSent) res.destroy();
+			else if (teacher) teacherUnavailable();
 			else reply(502);
 		});
 		res.on("close", () => upstream.destroy());

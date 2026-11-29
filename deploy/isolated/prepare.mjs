@@ -1,7 +1,7 @@
 import { chmodSync, chownSync, closeSync, constants, fchownSync, fstatSync, linkSync, openSync, readSync, rmSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 
-for (const dir of ["/data", "/browser", "/session", "/broker", "/control", "/state", "/subscription", "/policy", "/egress"]) {
+for (const dir of ["/data", "/browser", "/session", "/broker", "/control", "/state", "/subscription", "/policy", "/egress", "/teacher"]) {
 	chmodSync(dir, 0o700);
 	chownSync(dir, 1000, 1000);
 }

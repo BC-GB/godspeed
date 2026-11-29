@@ -16,6 +16,8 @@ Open http://godspeed.localhost:3228/unlock and use `godspeed` and the Study key.
 
 For use on this computer, start with `-Action Start -StudyAccess Local` on Docker Engine 28 or later and open http://godspeed.localhost:3228 directly. The launcher saves that choice in the local checkout. Use `-Action Start -StudyAccess Key` to require the Study key again. Use key access when putting Study behind a proxy.
 
+When started with `-AccountSetup` and the verified provider addresses, open **Settings → Teacher** in local Study. **Connect ChatGPT** opens OpenAI in the current tab and returns to Teacher after sign-in. Teacher shows the connection and whether the tutor is enabled. The isolated broker stores the credentials and enforces the spending lock.
+
 Run the launcher with `-Action Stop` to stop Study and retain its course and notes volumes. To update, preserve a compatible backup, check out the reviewed replacement commit, and run Build and Start again.
 
 ## Verification scope

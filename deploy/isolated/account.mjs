@@ -1,7 +1,8 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { lstatSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
-import { startView } from "/broker-code/view.mjs";
+import { socketJson, startView } from "/broker-code/view.mjs";
+import { teacherAccount } from "./teacher-account.mjs";
 
 const host = process.env.LH_VIEW_HOST;
 if (!/^127\.0\.0\.1:\d{4,5}$/.test(host ?? "")) throw new Error("Account setup requires a loopback origin.");
@@ -10,9 +11,30 @@ const accessKey = randomBytes(32).toString("hex");
 const authorization = Buffer.from("Basic " + Buffer.from("godspeed:" + accessKey).toString("base64"));
 const origin = "http://" + host;
 const socketPath = "/tmp/account.sock";
+const localStudy = process.env.GODSPEED_LOCAL_ACCESS === "1";
+const studyOrigin = process.env.GODSPEED_PUBLIC_ORIGIN;
+if (localStudy && (host !== "127.0.0.1:3229" || studyOrigin !== "http://godspeed.localhost:3228")) {
+	throw new Error("Teacher sign-in requires the local Study and account origins.");
+}
+const teacherPage = studyOrigin + "/settings?section=teacher";
 process.umask(0o077);
 writeFileSync("/tmp/account-access-key", accessKey, { mode: 0o600, flag: "wx" });
 await startView({ token, host, port: socketPath });
+
+if (localStudy) {
+	const teacherSocket = "/teacher/account.sock";
+	const stale = lstatSync(teacherSocket, { throwIfNoEntry: false });
+	if (stale) {
+		if (!stale.isSocket()) throw new Error("Invalid Teacher account socket.");
+		unlinkSync(teacherSocket);
+	}
+	const teacher = teacherAccount({
+		subscription: (operation) => socketJson("/control/admin.sock", "/subscription", "POST", operation),
+		redirectUri: origin + "/auth/callback",
+		tutorConfigured: Boolean(process.env.GODSPEED_TEACHER_MODEL),
+	});
+	await new Promise((resolve, reject) => teacher.once("error", reject).listen(teacherSocket, resolve));
+}
 
 // Keep the broker view's bearer inside this process. The browser unlock is scoped
 // to the account origin and expires when this account service stops.
@@ -20,6 +42,9 @@ const pages = new Set(["/account.html", "/account.js", "/style.css"]);
 const server = createServer({ requestTimeout: 12_000, maxHeaderSize: 8192 }, (req, res) => {
 	if (req.headers.host !== host) return res.writeHead(403).end();
 	const route = req.url ?? "";
+	if (localStudy && req.method === "GET" && route === "/") {
+		return res.writeHead(303, { Location: teacherPage, "Cache-Control": "no-store" }).end();
+	}
 	const callback = req.method === "GET" && route.startsWith("/auth/callback?");
 	const allowed = req.method === "GET"
 		? pages.has(route) || callback
@@ -48,9 +73,19 @@ const server = createServer({ requestTimeout: 12_000, maxHeaderSize: 8192 }, (re
 		if (req.headers[name] !== undefined) headers[name] = req.headers[name];
 	}
 	const upstream = request({ socketPath, path: route, method: req.method, headers, agent: false }, (reply) => {
+		reply.on("error", () => res.destroy());
+		if (localStudy && callback) {
+			reply.resume();
+			res.setHeader("Referrer-Policy", "no-referrer");
+			res.setHeader("Cache-Control", "no-store");
+			if (reply.statusCode === 200) return res.writeHead(303, { Location: teacherPage }).end();
+			res.setHeader("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'");
+			return res.writeHead(reply.statusCode, { "Content-Type": "text/html; charset=utf-8" }).end(
+				`<!doctype html><title>ChatGPT sign-in</title><p>ChatGPT sign-in didn't finish.</p><a href="${teacherPage}">Back to Teacher settings</a>`,
+			);
+		}
 		const { "set-cookie": _cookie, ...safeHeaders } = reply.headers;
 		res.writeHead(reply.statusCode, safeHeaders);
-		reply.on("error", () => res.destroy());
 		reply.pipe(res);
 	});
 	upstream.setTimeout(17_000, () => upstream.destroy());

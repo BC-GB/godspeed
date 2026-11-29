@@ -130,7 +130,10 @@ try {
     if ($StudyAccess) { Invoke-SourceGit config --local godspeed.studyAccess $accessMode }
     if ($accessMode -eq 'Local') { Write-Output 'Open Godspeed at http://godspeed.localhost:3228 on this computer.' }
     else { Write-Output 'Open Godspeed at http://godspeed.localhost:3228/unlock. Unlock as user godspeed with the private key from -Action StudyKey.' }
-    if ($AccountSetup) { Write-Output 'Use -Action OpenAccount to open the separate account window and -Action AccountKey for its private access key.' }
+    if ($AccountSetup) {
+        if ($accessMode -eq 'Local') { Write-Output 'Connect ChatGPT in Settings, under Teacher.' }
+        else { Write-Output 'Use -Action OpenAccount to open the separate account window and -Action AccountKey for its private access key.' }
+    }
 } finally {
     foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process') }
 }

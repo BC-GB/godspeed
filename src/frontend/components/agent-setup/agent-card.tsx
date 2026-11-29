@@ -23,7 +23,7 @@ import { useFold } from "@/frontend/components/use-fold";
 import { useGuardedAction } from "@/frontend/components/use-guarded-action";
 import { useSheetGlide } from "@/frontend/components/use-sheet-glide";
 import { cn } from "@/frontend/lib/utils";
-import { cantRun, cardRows, compact, ready, type CardRow, type RowKey } from "./agent-card-model";
+import { cantRun, cardRows, compact, ready, tutorAccountRow, type CardRow, type RowKey } from "./agent-card-model";
 import { cancelLogin, sendLoginCode, startLogin, startUpdate } from "./agent-setup-api";
 import { useAgentSetup, usePickedAgent } from "./agent-setup-context";
 import { ErrorLine } from "@/frontend/components/error-line";
@@ -32,7 +32,7 @@ const AGENTS = (["claude", "codex"] as const).map((value) => ({ value, label: AG
 
 /** The full card. `foot`: rows only Settings has (the name, the folder, the start command). */
 export function AgentCard({ foot }: { foot?: ReactNode }) {
-	const { health } = useAgentSetup();
+	const { health, isolatedTutor } = useAgentSetup();
 	useReadySound();
 	// The model's row is at rest when the card opens on a ready agent, and steps in when the agent
 	// becomes ready while the card shows.
@@ -43,14 +43,16 @@ export function AgentCard({ foot }: { foot?: ReactNode }) {
 	const glide = useSheetGlide(false);
 	return (
 		<div ref={glide} data-testid="agent-card" className="flex flex-col gap-4">
-			<Segmented
-				label="Your teacher's agent"
-				testid="agent-card-agent"
-				options={AGENTS}
-				value={agent}
-				disabled={false}
-				onChange={(next) => void action.run(() => pick(next))}
-			/>
+			{!isolatedTutor && (
+				<Segmented
+					label="Your teacher's agent"
+					testid="agent-card-agent"
+					options={AGENTS}
+					value={agent}
+					disabled={false}
+					onChange={(next) => void action.run(() => pick(next))}
+				/>
+			)}
 			<Rows action={action} />
 			<ErrorLine error={action.error} className="text-ui text-ans-wrong" />
 			{ready(health) && <ModelRow agent={agent} arrives={!readyAtOpen} />}
@@ -111,8 +113,8 @@ type Action = ReturnType<typeof useGuardedAction>;
 /** The checks' rows. A row's words step in when they change; the first answers after the blank
  *  rows step in one by one, 40 ms apart. */
 function Rows({ action }: { action: Action }) {
-	const { health, update } = useAgentSetup();
-	const rows = cardRows(health, update);
+	const { health, isolatedTutor, update } = useAgentSetup();
+	const rows = isolatedTutor ? [tutorAccountRow(isolatedTutor)] : cardRows(health, update);
 	const blank = rows.every((row) => row.fact === null && row.keys.length === 0 && (row.mark === "busy" || row.mark === "none"));
 	const wasBlank = useRef(blank);
 	const stagger = wasBlank.current && !blank;
@@ -255,7 +257,7 @@ function Signing({ code, keys, action }: { code: boolean; keys: RowKey[]; action
 
 /** One key: a page outside godspeed, or a request the server runs. */
 function Key({ k, action, className }: { k: RowKey; action: Action; className: string }) {
-	const { health, checkAgain } = useAgentSetup();
+	const { health, isolatedTutor, checkAgain } = useAgentSetup();
 	if (k.kind === "open")
 		return (
 			<a href={k.href} target="_blank" rel="noopener noreferrer" data-testid="agent-key" className={className}>
@@ -263,7 +265,7 @@ function Key({ k, action, className }: { k: RowKey; action: Action; className: s
 			</a>
 		);
 	const does = (): Promise<string | null> => {
-		if (k.kind === "login") return startLogin(health?.agent === "codex");
+		if (k.kind === "login") return startLogin(isolatedTutor ? "same-tab" : health?.agent === "codex" ? "outside" : null);
 		if (k.kind === "cancel") return cancelLogin();
 		if (k.kind === "update") return startUpdate();
 		return checkAgain();

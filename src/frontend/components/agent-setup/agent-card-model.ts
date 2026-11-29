@@ -3,7 +3,7 @@
  * card, the one sentence of the compact card and the strip's peek, and whether the agent can run.
  * The server decides each state; this only words it. Pure.
  */
-import type { AgentHealth, AgentProblem, AgentUpdate } from "@/shared/core";
+import type { AgentHealth, AgentProblem, AgentUpdate, IsolatedTutorStatus } from "@/shared/core";
 import { AGENT_LABEL } from "@/frontend/components/agent-folder/agent-folder-model";
 
 /** The row's mark: a tick once passed, a highlighter square while it needs the learner, the square
@@ -39,6 +39,19 @@ const row = (id: CardRow["id"], name: string, mark: Mark, more: Partial<CardRow>
 
 const VERSION_CHECKS = new Set(["installed", "node", "upToDate", "helper"]);
 const CHECK_AGAIN: RowKey = { kind: "check" };
+
+const TUTOR_ACCOUNT: Record<IsolatedTutorStatus, Partial<CardRow>> = {
+	unavailable: { fact: "ChatGPT sign-in is unavailable", keys: [CHECK_AGAIN] },
+	signedOut: { keys: [{ kind: "login", label: "Connect ChatGPT" }] },
+	permissionRequired: { fact: "Connected to ChatGPT. Tutor needs plan permission." },
+	spendingLocked: { fact: "Connected to ChatGPT. Tutor is locked to prevent charges." },
+	notStarted: { fact: "Connected to ChatGPT. Tutor hasn't started." },
+	enabled: { fact: "Connected to ChatGPT. Tutor enabled." },
+};
+
+export function tutorAccountRow(status: IsolatedTutorStatus): CardRow {
+	return row("account", "Account", status === "enabled" ? "tick" : "need", TUTOR_ACCOUNT[status]);
+}
 
 type Failure = NonNullable<AgentHealth["failing"]>;
 

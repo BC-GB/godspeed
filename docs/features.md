@@ -110,7 +110,7 @@ To add a row:
 | Settings | Menu | `settings-entry` | | learner | `settings`, `open-settings` |
 | Pick the teacher's agent and model, and see whether it can teach | Settings, Teacher; onboarding | `agent-card` | Settings, Teacher | learner | |
 | While the agent can't run, the panel's box place says why, with the key that fixes it and the other agent | Teacher panel | `panel-setup` | Teacher's panel while the agent isn't logged in | learner | |
-| Log in to the agent | Settings, Teacher, and the card wherever it shows | `agent-row-account` | Settings, Teacher, logged out | learner | |
+| Connect the teacher's account and see its status | Settings, Teacher, and the card wherever it shows | `agent-row-account` | Settings, Teacher, logged out | learner | Local browser Study opens ChatGPT sign-in and returns here. |
 | Update the agent | Settings, Teacher, and the card wherever it shows | `agent-row-version` | Settings, Teacher, too old | learner | |
 | Teacher name | Settings, Teacher | `teacher-name-row` | Settings, Teacher | learner | |
 | Sounds | Settings, General | `group-sounds` | Settings, General | learner | |

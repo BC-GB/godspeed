@@ -56,6 +56,7 @@ The hooks are the files in `.githooks`. `npm install` points git at them for eve
 | A broken screen layout | `npm run layout` (not part of `check`) | `scripts/layout-screens.mjs` |
 | A fresh fork checkout that cannot build and start isolated Study | The Isolated Study from a clean clone job in `.github/workflows/ci.yml` | `deploy/isolated/Godspeed.ps1` |
 | Local Study access accepts a shared origin or proxy headers | `tests/repo/isolated-gateway.test.ts` | `deploy/isolated/browser/gateway.mjs` |
+| Local Teacher exposes more than account state and sign-in or accepts those requests from a shared origin | `tests/repo/isolated-gateway.test.ts` | `deploy/isolated/teacher-account.mjs`, `deploy/isolated/browser/gateway.mjs` |
 | A desktop release that can sign an unverified revision or use a mutable build action | `tests/repo/release-security.test.ts` | `.github/workflows/release.yml` |
 | A list of exceptions that grew | `tests/repo/ratchet.test.ts` | `tests/repo/exceptions/` |
 

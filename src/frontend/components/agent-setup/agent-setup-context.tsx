@@ -11,7 +11,7 @@
  */
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { readAgentHealth, readAgentModels, readAgentUpdate, type AgentHealth, type AgentModels, type AgentUpdate, type FolderAgent } from "@/shared/core";
+import { readAgentHealth, readAgentModels, readAgentUpdate, readIsolatedTutorStatus, type AgentHealth, type AgentModels, type AgentUpdate, type FolderAgent, type IsolatedTutorStatus } from "@/shared/core";
 import { jsonInit, send, type WriteResult } from "@/frontend/lib/api";
 import { useAgentFolderView } from "@/frontend/components/agent-folder/agent-folder-context";
 import { useServerEvent, useServerResync } from "@/frontend/components/server-events";
@@ -21,6 +21,7 @@ import { answered, cantRun } from "./agent-card-model";
 interface AgentSetup {
 	/** null until read. */
 	health: AgentHealth | null;
+	isolatedTutor: IsolatedTutorStatus | null;
 	/** The first read has answered, or failed (then nothing stands in for the agent). */
 	read: boolean;
 	/** The update as last told, else as last read. */
@@ -41,6 +42,7 @@ export function AgentSetupProvider({ children }: { children: ReactNode }) {
 	const { value, error, update: setValue } = useServerResource<unknown>("/api/agent/health", { on: { "agent-health": true } });
 	const read = value !== null || error !== null;
 	const answer = useMemo(() => readAgentHealth(value), [value]);
+	const isolatedTutor = readIsolatedTutorStatus(value);
 	const [settled, setSettled] = useState<AgentHealth | null>(null);
 	const again = !!answer?.checking && answered(answer) && settled?.agent === answer.agent && settled.ownCommand === answer.ownCommand;
 	if (!again && answer !== settled) setSettled(answer);
@@ -76,7 +78,7 @@ export function AgentSetupProvider({ children }: { children: ReactNode }) {
 		return () => window.removeEventListener("focus", back);
 	}, [failing, checkAgain]);
 
-	const shared = useMemo(() => ({ health, read, update, askable, models, checkAgain }), [health, read, update, askable, models, checkAgain]);
+	const shared = useMemo(() => ({ health, isolatedTutor, read, update, askable, models, checkAgain }), [health, isolatedTutor, read, update, askable, models, checkAgain]);
 	return <SetupContext.Provider value={shared}>{children}</SetupContext.Provider>;
 }
 
@@ -90,7 +92,7 @@ export function HeldSetup({ hold, children }: { hold: boolean; children: ReactNo
 }
 
 /** Outside a provider (isolated renders): nothing to read. */
-const OUTSIDE: AgentSetup = { health: null, read: true, update: null, askable: null, models: readAgentModels(null), checkAgain: async () => null };
+const OUTSIDE: AgentSetup = { health: null, isolatedTutor: null, read: true, update: null, askable: null, models: readAgentModels(null), checkAgain: async () => null };
 
 export function useAgentSetup(): AgentSetup {
 	return useContext(SetupContext) ?? OUTSIDE;

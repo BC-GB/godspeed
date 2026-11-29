@@ -8,7 +8,7 @@ import { DEFAULT_TEACHER_NAME, type UserSettings } from "@/shared/core";
 import { useAgentFolder } from "@/frontend/components/agent-folder/use-agent-folder";
 import { StartCommandField } from "@/frontend/components/agent-folder/start-command-field";
 import { AgentCard } from "@/frontend/components/agent-setup/agent-card";
-import { usePickedAgent } from "@/frontend/components/agent-setup/agent-setup-context";
+import { useAgentSetup, usePickedAgent } from "@/frontend/components/agent-setup/agent-setup-context";
 import type { GeneralPatch } from "@/frontend/components/settings-context";
 import { useFold } from "@/frontend/components/use-fold";
 import { CommitInput, QUIET_KEY, SettingsRow } from "./controls.tsx";
@@ -46,12 +46,13 @@ export function TeacherSection({ record, onGeneralChange }: { record: UserSettin
 /** "Folder" with its path and Change folder, and "Start command" with the command and Change. */
 function FolderRows() {
 	const { view, change, setStartCommand } = useAgentFolder();
+	const { isolatedTutor } = useAgentSetup();
 	const agent = usePickedAgent();
 	const [changing, setChanging] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const field = useFold(changing);
 	const canChange = typeof window !== "undefined" && !!window.lh?.pickFolder;
-	if (!view) return null;
+	if (!view || isolatedTutor) return null;
 	return (
 		<>
 			<SettingsRow label="Folder" testid="agent-folder-row">

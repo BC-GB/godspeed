@@ -73,7 +73,7 @@ COPY --from=broker-source /upstream/server.mjs /upstream/subscription.mjs /upstr
     /upstream/index.html /upstream/client.js /upstream/account.html /upstream/account.js /upstream/style.css ./
 RUN --network=none mkdir /broker /control /state /app-ipc /view-secret /subscription /policy /egress \
  && chown node:node /broker /control /state /app-ipc /view-secret /subscription /policy /egress
-COPY deploy/isolated/account.mjs deploy/isolated/admission.mjs /setup/
+COPY deploy/isolated/account.mjs deploy/isolated/admission.mjs deploy/isolated/teacher-account.mjs /setup/
 USER node
 CMD ["node", "server.mjs"]
 

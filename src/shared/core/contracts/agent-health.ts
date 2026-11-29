@@ -5,6 +5,14 @@
 import { isFolderAgent, type FolderAgent } from "../agent-folder.ts";
 import { isRecord, isText, oneOf } from "../is-record.ts";
 
+const ISOLATED_TUTOR_STATES = ["unavailable", "signedOut", "permissionRequired", "spendingLocked", "notStarted", "enabled"] as const;
+export type IsolatedTutorStatus = (typeof ISOLATED_TUTOR_STATES)[number];
+
+/** Local browser Study uses a tutor behind the account service. */
+export function readIsolatedTutorStatus(raw: unknown): IsolatedTutorStatus | null {
+	return isRecord(raw) ? oneOf(ISOLATED_TUTOR_STATES, raw.isolatedTutor) : null;
+}
+
 /** The server's checks, in the card's order. `helper` is godspeed's own part and has no row. */
 const AGENT_CHECKS = ["installed", "node", "upToDate", "loggedIn", "helper"] as const;
 type AgentCheck = (typeof AGENT_CHECKS)[number];

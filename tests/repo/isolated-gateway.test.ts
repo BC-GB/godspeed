@@ -6,38 +6,41 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { gateway } from "../../deploy/isolated/browser/gateway.mjs";
+import { teacherAccount } from "../../deploy/isolated/teacher-account.mjs";
 
 const loopbackOrigin = "http://godspeed.localhost:3228";
 const sharedOrigin = "https://study.example.test";
 const socketTest = { skip: process.platform === "win32", timeout: 5_000 };
 
-async function fixture(t: TestContext, origin: string, localAccess: boolean) {
+async function fixture(t: TestContext, origin: string, localAccess: boolean, account?: Server) {
 	const directory = await mkdtemp(join(tmpdir(), "godspeed-gateway-"));
 	const socketPath = join(directory, "study.sock");
 	const keyFile = join(directory, "key");
+	const teacherSocket = join(directory, "teacher.sock");
 	const upstream = createServer((req, res) => res.end(req.url)).listen(socketPath);
-	const view = gateway({ publicOrigin: origin, keyFile, socketPath, localAccess }).listen(0, "127.0.0.1");
+	const view = gateway({ publicOrigin: origin, keyFile, socketPath, teacherSocket, localAccess }).listen(0, "127.0.0.1");
 	const close = (server: Server) => new Promise<void>(resolve => server.close(() => resolve()));
 	t.after(async () => {
-		await Promise.all([close(view), close(upstream)]);
+		await Promise.all([close(view), close(upstream), account && close(account)]);
 		if (!localAccess) await unlink(keyFile);
 		await rmdir(directory);
 	});
-	await Promise.all([once(upstream, "listening"), once(view, "listening")]);
+	await Promise.all([once(upstream, "listening"), once(view, "listening"), account && once(account.listen(teacherSocket), "listening")]);
 	const address = view.address();
 	assert.ok(address && typeof address !== "string");
 	const { port } = address;
 	const host = new URL(origin).host;
-	function call(path: string, headers: OutgoingHttpHeaders = {}, method = "GET") {
+	function call(path: string, headers: OutgoingHttpHeaders = {}, method = "GET", body?: string) {
 		return new Promise<{ status: number | undefined; headers: IncomingHttpHeaders; body: string }>((resolve, reject) => {
-			const req = request({ hostname: "127.0.0.1", port, path, method, headers: { host, ...headers }, agent: false }, res => {
+			const payloadHeaders = body === undefined ? {} : { "content-type": "application/json", "content-length": Buffer.byteLength(body) };
+			const req = request({ hostname: "127.0.0.1", port, path, method, headers: { host, ...payloadHeaders, ...headers }, agent: false }, res => {
 				let body = "";
 				res.setEncoding("utf8");
 				res.on("data", (chunk: string) => { body += chunk; });
 				res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body }));
 				res.on("error", reject);
 			});
-			req.on("error", reject).end();
+			req.on("error", reject).end(body);
 		});
 	}
 	return { call, keyFile };
@@ -67,8 +70,61 @@ test("key access still challenges browsers and accepts the current Study key", s
 	const key = await readFile(keyFile, "utf8");
 	const authorization = "Basic " + Buffer.from(`godspeed:${key}`).toString("base64");
 	assert.equal((await call("/api/spaces", { authorization })).body, "/api/spaces");
+	assert.equal((await call("/api/agent/health", { authorization })).status, 404);
+	assert.equal((await call("/api/agent/login", { authorization, origin: sharedOrigin }, "POST", "{}")).status, 404);
 });
 
 test("local Study refuses a public HTTPS origin", () => {
 	assert.throws(() => gateway({ publicOrigin: sharedOrigin, keyFile: "/key", socketPath: "/study.sock", localAccess: true }), /requires an HTTP loopback origin/);
+});
+
+test("local Teacher reports an unavailable account service", socketTest, async t => {
+	const { call } = await fixture(t, loopbackOrigin, true);
+	assert.deepEqual(JSON.parse((await call("/api/agent/health")).body), { isolatedTutor: "unavailable" });
+	assert.equal((await call("/api/agent/login", { origin: loopbackOrigin }, "POST", "{}")).status, 503);
+});
+
+test("local Teacher exposes only account state and the OpenAI sign-in URL", socketTest, async t => {
+	const redirectUri = "http://127.0.0.1:3229/auth/callback";
+	const url = new URL("https://auth.openai.com/api/accounts/authorize");
+	url.searchParams.set("redirect_uri", redirectUri);
+	let startUrl = url.href;
+	let signedIn = false;
+	const operations: unknown[] = [];
+	const account = teacherAccount({ redirectUri, tutorConfigured: false, subscription: async (operation: unknown) => {
+		operations.push(operation);
+		const value = (operation as { op: string }).op === "status"
+			? { mode: "subscription", signedIn, planPermission: true, spendingLocked: true, accountKey: "private" }
+			: { url: startUrl, verifier: "private" };
+		return { status: 200, value };
+	} });
+	const { call } = await fixture(t, loopbackOrigin, true, account);
+	const login = "/api/agent/login";
+	assert.equal((await call(login)).status, 404);
+	assert.equal((await call(login, {}, "POST", "{}")).status, 403);
+	assert.equal((await call(login, { origin: sharedOrigin }, "POST", "{}")).status, 403);
+	assert.equal((await call(login, { origin: loopbackOrigin }, "POST", '{"op":"logout"}')).status, 400);
+	assert.equal((await call(login + "?op=start", { origin: loopbackOrigin }, "POST", "{}")).status, 404);
+	assert.equal((await call("/subscription", { origin: loopbackOrigin }, "POST", "{}")).status, 404);
+	assert.equal((await call("/api/agent/health", { "sec-fetch-site": "cross-site" })).status, 403);
+	assert.deepEqual(operations, []);
+
+	assert.deepEqual(JSON.parse((await call("/api/agent/health")).body), { isolatedTutor: "signedOut" });
+	const started = await call(login, { origin: loopbackOrigin }, "POST", "{}");
+	assert.equal(started.status, 200);
+	assert.deepEqual(JSON.parse(started.body), { url: url.href });
+	assert.deepEqual(operations, [{ op: "status" }, { op: "start", redirectUri, account: null }]);
+	signedIn = true;
+	assert.deepEqual(JSON.parse((await call("/api/agent/health", { origin: loopbackOrigin }, "POST", "{}")).body), { isolatedTutor: "spendingLocked" });
+	startUrl = "https://auth.openai.com.example.test" + url.pathname + url.search;
+	assert.equal((await call(login, { origin: loopbackOrigin }, "POST", "{}")).status, 503);
+});
+
+test("the OpenAI return can navigate only to the local Teacher page", socketTest, async t => {
+	const { call } = await fixture(t, loopbackOrigin, true);
+	const teacherPage = "/settings?section=teacher";
+	const navigation = { "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
+	assert.equal((await call(teacherPage, navigation)).body, teacherPage);
+	assert.equal((await call(teacherPage, { ...navigation, "sec-fetch-dest": "iframe" })).status, 403);
+	assert.equal((await call("/api/agent/health", navigation)).status, 403);
 });
