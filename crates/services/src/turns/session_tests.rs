@@ -15,7 +15,7 @@ use gs_core::study::reply_nudges::{LAST_REPLY_LEAD, Nudge, curve_refusal};
 use gs_json::{Json, json};
 use gs_engine::turn::events::AgentEvent;
 use gs_runtime::Runtime;
-use gs_runtime::fake::{FakeAgent, FakeStep};
+use gs_runtime::fake::{FakeAgent, FakePause, FakeStep};
 use parking_lot::Mutex;
 
 use super::chat_handler::handle_chat_input;
@@ -24,7 +24,7 @@ use super::turn_liveness::is_turn_running;
 use super::turn_runs::{abort_turn, answer_approval, running_turn};
 use super::turn_work::lesson_work;
 use crate::App;
-use crate::app::agent_folder::{agent_folder, folder_agent, set_agent_models, set_folder_agent};
+use crate::app::agent_folder::{agent_folder, folder_agent, set_agent_models, set_folder_agent, working_folder};
 use crate::app::test_support::scratch_dir;
 use crate::jobs::steer_live_chat;
 use crate::spaces::{add_file_from_path, write_agent_file};
@@ -190,13 +190,14 @@ async fn the_pdf_reader_s_lines_are_steps_on_the_lesson_s_desk() {
 		std::fs::create_dir_all(root.join(name)).unwrap();
 	}
 	let app = App::new(gs_base::config::Paths::new(root.join("data"), root.join("home"), root.join("tmp"), pdfium), None);
-	let pdf = root.join("lines.pdf");
+	let pdf = working_folder(&app).unwrap().join("lines.pdf");
 	std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../pdf/tests/fixtures/lines.pdf"), &pdf).unwrap();
 	let path = pdf.to_string_lossy().into_owned();
-	let fx = lesson_in(app, root, None, vec![vec![tool("pdf", json!({ "path": path, "question": "What is on page 2?" })), bash(), text("Listed.")]], FakeAgent::runtime);
+	let pause = FakePause::default();
+	let fx = lesson_in(app, root, None, vec![vec![tool("pdf", json!({ "path": path, "question": "What is on page 2?" })), FakeStep::Pause(pause.clone()), text("Listed.")]], FakeAgent::runtime);
 	fx.agent.push_for("You are a PDF reading specialist", vec![tool("pdf_extract", json!({ "pages": "2" })), text("Page 2 lists lines (p. 2).")]);
 	fx.say("Read my PDF").await;
-	let id = fx.approval().await;
+	clock::within(5_000, pause.reached()).await.expect("the fake turn paused");
 
 	let step = || lesson_work(&fx.app, &fx.chat_id).unwrap()["steps"].items().iter().find(|s| s["text"].as_str() == Some("Reading page 2 of lines.pdf")).cloned();
 	for _ in 0..500 {
@@ -207,7 +208,7 @@ async fn the_pdf_reader_s_lines_are_steps_on_the_lesson_s_desk() {
 	}
 	let step = step().expect("the reader's line is a step on the desk");
 	assert_eq!(step["reads"], json!({ "name": "lines.pdf", "path": path, "kind": "pdf", "from": null, "to": null, "page": 2 }));
-	assert!(answer_approval(&fx.app, &fx.chat_id, &id, true));
+	pause.release();
 	fx.settled().await;
 	let opened = fx.sent("open");
 	assert!(opened.iter().any(|m| m["systemPrompt"].str_or_empty().starts_with("You are a PDF reading specialist")), "the reader has a session of its own");
@@ -246,9 +247,10 @@ async fn a_message_sent_during_the_turn_goes_to_claude_code_as_the_next_turn() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_sent_during_the_turn_goes_to_codex_in_the_same_turn() {
-	let fx = lesson_on("session-steer-codex", None, vec![vec![bash(), text("after")]], FakeAgent::codex_runtime);
+	let pause = FakePause::default();
+	let fx = lesson_on("session-steer-codex", None, vec![vec![FakeStep::Pause(pause.clone()), text("after")]], FakeAgent::codex_runtime);
 	fx.say("Look at my folder").await;
-	let id = fx.approval().await;
+	clock::within(5_000, pause.reached()).await.expect("the fake turn paused");
 	assert!(steer_live_chat(&fx.app, &fx.chat_id, new_user_steer("also this", "steer_1")));
 	for _ in 0..500 {
 		if !fx.requests("turn/steer").is_empty() {
@@ -256,7 +258,7 @@ async fn a_message_sent_during_the_turn_goes_to_codex_in_the_same_turn() {
 		}
 		clock::sleep(10).await;
 	}
-	answer_approval(&fx.app, &fx.chat_id, &id, true);
+	pause.release();
 	fx.settled().await;
 	let steers = fx.requests("turn/steer");
 	assert_eq!(steers.len(), 1, "{:?}", fx.agent.sent());
@@ -383,15 +385,15 @@ async fn a_plot_sent_first_is_never_shown_before_its_guess() {
 	});
 	let options = json!([{ "label": "At 2.", "value": "A" }, { "label": "At 4.", "value": "B" }]);
 	let guess = json!({ "type": "predict", "nodeId": "reg", "question": "At a = 8, where does the penalty put it?", "options": options, "explanation": "8/2 = 4.", "correctAnswer": "B", "onPlot": { "line": "penalty", "x": 8 } });
-	let fx = lesson_on("session-held-plot", Some("study"), vec![vec![bash(), text("A leash."), tool("plot", plot), text("Guess first."), tool("quiz", guess)]], FakeAgent::codex_runtime);
+	let pause = FakePause::default();
+	let fx = lesson_on("session-held-plot", Some("study"), vec![vec![FakeStep::Pause(pause.clone()), text("A leash."), tool("plot", plot), text("Guess first."), tool("quiz", guess)]], FakeAgent::codex_runtime);
 	fx.app.stores.chats.save_tree(&fx.chat_id, &json!({ "nodes": [{ "id": "reg", "title": "Regularization" }], "edges": [] })).unwrap();
 	fx.say("Teach me Regularization.").await;
-	// The approval holds the turn while the window's view starts listening.
-	let id = fx.approval().await;
+	clock::within(5_000, pause.reached()).await.expect("the fake turn paused");
 	let seen: Arc<Mutex<Vec<Json>>> = Arc::default();
 	let sink = seen.clone();
 	running_turn(&fx.app, &fx.chat_id).unwrap().turn().subscribe(Arc::new(move |event: &AgentEvent| sink.lock().push(event.to_json())));
-	answer_approval(&fx.app, &fx.chat_id, &id, true);
+	pause.release();
 	fx.settled().await;
 
 	let seen = seen.lock();
@@ -519,13 +521,14 @@ async fn picking_the_other_agent_stops_the_first_one_s_idle_sessions() {
 /// it closes when the turn settles.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_running_through_the_pick_closes_its_session_when_it_settles() {
-	let fx = lesson_on("session-switch-running", None, vec![vec![bash(), text("Listed.")]], FakeAgent::codex_runtime);
+	let pause = FakePause::default();
+	let fx = lesson_on("session-switch-running", None, vec![vec![FakeStep::Pause(pause.clone()), text("Listed.")]], FakeAgent::codex_runtime);
 	fx.say("Look at my folder").await;
-	let id = fx.approval().await;
+	clock::within(5_000, pause.reached()).await.expect("the fake turn paused");
 	let codex = Arc::downgrade(&crate::app::agents::runtime(&fx.app));
 	set_folder_agent(&fx.app, FolderAgent::Claude).unwrap();
 	assert!(fx.app.turns.sessions.lock().contains_key(&fx.chat_id), "the running turn keeps its session");
-	assert!(answer_approval(&fx.app, &fx.chat_id, &id, true));
+	pause.release();
 	fx.settled().await;
 	assert_eq!(fx.replies(), ["Listed."]);
 	assert!(!fx.app.turns.sessions.lock().contains_key(&fx.chat_id), "closed once the turn settled");

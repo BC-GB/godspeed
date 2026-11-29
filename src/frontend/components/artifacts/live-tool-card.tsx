@@ -48,7 +48,7 @@ export function LiveToolCard({ part }: ArtifactPartProps) {
 				<Shimmer className="text-ui">
 					{toolActivityLabel(tool)}
 				</Shimmer>
-				{arg && <span className="truncate" title={arg}>{arg}</span>}
+					{arg && <span className="min-w-0 wrap-anywhere" title={arg}>{arg}</span>}
 				<PixelIcon name="chevron" className="shrink-0 transition-transform duration-(--lh-dur) ease-(--lh-ease-out) group-open:rotate-90" />
 			</summary>
 			<div className={cn(CARD, "mt-2 flex flex-col gap-1.5 py-3")}>

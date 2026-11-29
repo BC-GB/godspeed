@@ -106,6 +106,15 @@ pub fn read_opened_text(file: File) -> Result<String, String> {
 	limit_extracted_text(from_utf8_lossy(&bytes))
 }
 
+/// Reads plain text from an approved handle, refusing invalid UTF-8 and NUL bytes.
+pub fn read_opened_plain_text(file: File) -> Result<String, String> {
+	let bytes = read_opened_limited(file, MAX_EXTRACTED_TEXT_BYTES as u64, EXTRACTED_TEXT_LIMIT)?;
+	if bytes.contains(&0) {
+		return Err("The file is not plain text.".to_owned());
+	}
+	String::from_utf8(bytes).map_err(|err| err.to_string())
+}
+
 /// True when these bytes (a file's start) read as UTF-8 text: no NUL byte and nothing that isn't
 /// UTF-8 (a character cut off at the end is fine). Empty is not text: an empty file has nothing
 /// to learn from.

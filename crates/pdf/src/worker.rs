@@ -74,7 +74,7 @@ impl Pdf {
 	pub fn from_env(resources: &Path) -> Pdf {
 		let mut pdf = Pdf::choose(std::env::var_os("LH_PDFIUM_PATH"), resources);
 		if ISOLATE.load(Ordering::SeqCst) {
-			pdf.executable = Some(std::env::current_exe().map(|file| Arc::<Path>::from(file)).map_err(|error| format!("The PDF reader could not start: {error}")));
+			pdf.executable = Some(std::env::current_exe().map(Arc::<Path>::from).map_err(|error| format!("The PDF reader could not start: {error}")));
 		}
 		pdf
 	}

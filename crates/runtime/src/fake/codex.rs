@@ -6,8 +6,9 @@ use std::collections::{HashMap, VecDeque};
 use gs_base::clock;
 use gs_json::{Json, json};
 use tokio::io::{AsyncBufReadExt, BufReader, DuplexStream, WriteHalf};
+use tokio::sync::mpsc;
 
-use super::{FakeAgent, FakeStep, write_line};
+use super::{FakeAgent, FakeStep, Resumes, write_line};
 use crate::codex::wire;
 use crate::jsonrpc::UNKNOWN_METHOD;
 
@@ -43,23 +44,29 @@ struct Player {
 	out: WriteHalf<DuplexStream>,
 	threads: HashMap<String, Thread>,
 	next_id: u64,
+	resumes: Resumes,
 }
 
 pub(super) async fn play(agent: FakeAgent, pipe: DuplexStream) {
 	let (reader, writer) = tokio::io::split(pipe);
-	let mut player = Player { agent, out: writer, threads: HashMap::new(), next_id: 1 };
+	let (resumes, mut released) = mpsc::unbounded_channel();
+	let mut player = Player { agent, out: writer, threads: HashMap::new(), next_id: 1, resumes };
 	let mut lines = BufReader::new(reader).lines();
 	loop {
-		let line = if player.settling() {
-			let Some(line) = clock::within(SETTLE_MS, lines.next_line()).await else {
+		let line = tokio::select! {
+			Some((thread, at)) = released.recv() => {
+				if player.resume(&thread, &at).await.is_err() {
+					return;
+				}
+				continue;
+			}
+			() = clock::sleep(SETTLE_MS), if player.settling() => {
 				if player.settled().await.is_err() {
 					return;
 				}
 				continue;
-			};
-			line
-		} else {
-			lines.next_line().await
+			}
+			line = lines.next_line() => line,
 		};
 		let Ok(Some(line)) = line else { return };
 		let Ok(message) = gs_json::parse(&line) else { continue };
@@ -239,10 +246,21 @@ impl Player {
 					let last = json!({ "inputTokens": usage.input, "cachedInputTokens": usage.cached, "outputTokens": usage.output });
 					self.note("thread/tokenUsage/updated", json!({ "threadId": thread, "turnId": turn, "tokenUsage": { "last": last } })).await?;
 				}
+				FakeStep::Pause(pause) => {
+					pause.arm(&self.resumes, thread, turn);
+					return Ok(());
+				}
 				FakeStep::Silence => return Ok(()),
 				FakeStep::Fail(why) => return self.finish(thread, "failed", Some(&why)).await,
 			}
 		}
+	}
+
+	async fn resume(&mut self, thread: &str, at: &str) -> std::io::Result<()> {
+		if self.threads.get(thread).and_then(|thread| thread.turn.as_ref()).is_some_and(|turn| turn.id == at) {
+			self.advance(thread).await?;
+		}
+		Ok(())
 	}
 
 	fn wait(&mut self, thread: &str, waiting: Waiting) -> std::io::Result<()> {

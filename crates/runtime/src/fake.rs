@@ -12,6 +12,7 @@ use gs_core::spaces::agent_folder::FolderAgent;
 use gs_json::{Json, json, stringify};
 use parking_lot::Mutex;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, WriteHalf};
+use tokio::sync::{Notify, mpsc};
 
 use crate::claude::protocol::TOOL_SERVER;
 use crate::event::Usage;
@@ -37,10 +38,51 @@ pub enum FakeStep {
 	OwnTool { name: String, input: Json },
 	/// One model call's tokens.
 	Usage(Usage),
+	/// The test decides when the scripted turn may continue.
+	Pause(FakePause),
 	/// The agent says nothing more until it is stopped.
 	Silence,
 	/// The turn fails with this text.
 	Fail(String),
+}
+
+/// A pause used by one scripted step. The test can wait until the turn reaches it, then release it.
+#[derive(Clone, Debug, Default)]
+pub struct FakePause(Arc<Pause>);
+
+#[derive(Debug, Default)]
+struct Pause {
+	reached: Notify,
+	released: Notify,
+}
+
+impl PartialEq for FakePause {
+	fn eq(&self, other: &Self) -> bool {
+		Arc::ptr_eq(&self.0, &other.0)
+	}
+}
+
+type Resumes = mpsc::UnboundedSender<(String, String)>;
+
+impl FakePause {
+	pub async fn reached(&self) {
+		self.0.reached.notified().await;
+	}
+
+	pub fn release(&self) {
+		self.0.released.notify_one();
+	}
+
+	fn arm(self, resumes: &Resumes, session: &str, at: String) {
+		let (resumes, session) = (resumes.clone(), session.to_owned());
+		self.0.reached.notify_one();
+		tasks::detach("fake turn pause", async move {
+			tokio::select! {
+				() = self.0.released.notified() => { let _ = resumes.send((session, at)); }
+				() = resumes.closed() => {}
+			}
+		});
+	}
 }
 
 /// The script, and everything godspeed sent the agent.
@@ -127,9 +169,20 @@ impl FakeAgent {
 
 	async fn play(self, pipe: DuplexStream) {
 		let (reader, writer) = tokio::io::split(pipe);
-		let mut player = Player { agent: self, out: writer, turns: HashMap::new(), keys: HashMap::new(), next_id: 1 };
+		let (resumes, mut released) = mpsc::unbounded_channel();
+		let mut player = Player { agent: self, out: writer, turns: HashMap::new(), keys: HashMap::new(), next_id: 1, resumes };
 		let mut lines = BufReader::new(reader).lines();
-		while let Ok(Some(line)) = lines.next_line().await {
+		loop {
+			let next = tokio::select! {
+				Some((session, at)) = released.recv() => {
+					if player.resume(&session, &at).await.is_err() {
+						return;
+					}
+					continue;
+				}
+				line = lines.next_line() => line,
+			};
+			let Ok(Some(line)) = next else { return };
 			let Ok(message) = gs_json::parse(&line) else { continue };
 			player.agent.script.lock().sent.push(message.clone());
 			if player.take(&message).await.is_err() {
@@ -159,6 +212,7 @@ struct Player {
 	/// Each session's script key, from its instructions.
 	keys: HashMap<String, Option<String>>,
 	next_id: u64,
+	resumes: Resumes,
 }
 
 impl Player {
@@ -250,6 +304,11 @@ impl Player {
 					self.sdk(session, json!({ "type": "stream_event", "event": start })).await?;
 					self.sdk(session, json!({ "type": "stream_event", "event": { "type": "message_delta", "usage": { "output_tokens": usage.output } } })).await?;
 				}
+				FakeStep::Pause(pause) => {
+					self.wait(session, id.clone())?;
+					pause.arm(&self.resumes, session, id);
+					return Ok(());
+				}
 				FakeStep::Silence => return Ok(()),
 				FakeStep::Fail(why) => {
 					self.turns.remove(session);
@@ -257,6 +316,12 @@ impl Player {
 				}
 			}
 		}
+	}
+
+	async fn resume(&mut self, session: &str, at: &str) -> std::io::Result<()> {
+		let Some(turn) = self.turns.get_mut(session).filter(|turn| turn.waiting.as_deref() == Some(at)) else { return Ok(()) };
+		turn.waiting = None;
+		self.advance(session).await
 	}
 
 	fn wait(&mut self, session: &str, id: String) -> std::io::Result<()> {

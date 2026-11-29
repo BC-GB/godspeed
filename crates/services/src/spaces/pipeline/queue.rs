@@ -150,25 +150,32 @@ async fn process_file(app: Arc<App>, space_id: String, file_id: String) {
 	}
 }
 
-/// `process_file` past the checks; Err is what the TS's outer catch saw.
+/// Records the version observed for this import before any later processing can fail.
+async fn source_fingerprint(source: &FileSource, stat: &mut Option<String>) -> Result<String, String> {
+	match source {
+		FileSource::Copied(path) => {
+			let signature = stat_sig(path).map_err(|err| {
+				if err.kind() == std::io::ErrorKind::NotFound {
+					*stat = None;
+				}
+				fsx::node_error_message(&err, "stat", path)
+			})?;
+			*stat = Some(signature);
+			fingerprint_file(path).await
+		}
+		FileSource::Linked(snapshot) => {
+			*stat = Some(snapshot.stat_sig.clone());
+			Ok(snapshot.fingerprint().to_owned())
+		}
+	}
+}
+
+/// `process_file` past the checks. Err becomes this file's failed import status.
 async fn read_and_import(app: &Arc<App>, space_id: &str, file: &Json, source: &FileSource, stat: &mut Option<String>) -> Result<(), String> {
 	let file_id = file["id"].str_or_empty();
 	let abs = source.path();
-	let sig = match source {
-		FileSource::Copied(_) => stat_sig(abs).map_err(|err| {
-			if err.kind() == std::io::ErrorKind::NotFound {
-				*stat = None;
-			}
-			fsx::node_error_message(&err, "stat", abs)
-		})?,
-		FileSource::Linked(snapshot) => snapshot.stat_sig.clone(),
-	};
-	*stat = Some(sig.clone());
-	let fp = match source {
-		FileSource::Copied(_) => fingerprint_file(abs).await?,
-		FileSource::Linked(snapshot) => snapshot.fingerprint().to_owned(),
-	};
-	let sig = Some(Json::from(sig));
+	let fp = source_fingerprint(source, stat).await?;
+	let sig = stat.clone().map(Json::from);
 	let fp_json = Some(Json::from(fp.as_str()));
 
 	if FileKind::of(file) == Some(FileKind::Info) {

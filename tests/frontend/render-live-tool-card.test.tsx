@@ -8,7 +8,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { parseHTML } from "linkedom";
 import { LiveToolCard } from "../../src/frontend/components/artifacts/live-tool-card.tsx";
+import { ToolCallCard } from "../../src/frontend/components/artifacts/tool-call-card.tsx";
 
 function part(tool: string, input: unknown) {
 	return { type: `tool-${tool}`, toolCallId: "c1", state: "input-streaming", input };
@@ -40,4 +42,17 @@ describe("LiveToolCard (the working-state grammar)", () => {
 		const html = renderToStaticMarkup(<LiveToolCard part={part("grep", undefined) as never} />);
 		assert.match(html, /<pre[^>]*>…<\/pre>/);
 	});
+});
+
+it("keeps a long file path readable as a tool call goes from live to settled", () => {
+	const path = `/Users/learner/${"course-material/".repeat(6)}${"notes-".repeat(12)}.md`;
+	const live = part("read", { path });
+	for (const card of [<LiveToolCard part={live} />, <ToolCallCard part={{ ...live, state: "output-available" }} />]) {
+		const { document } = parseHTML(renderToStaticMarkup(card));
+		const headline = document.querySelector("span[title]");
+		assert.equal(headline?.getAttribute("title"), path);
+		assert.equal(headline?.textContent, path);
+		assert.ok(headline?.classList.contains("wrap-anywhere"));
+		assert.ok(!headline?.classList.contains("truncate"));
+	}
 });

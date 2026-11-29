@@ -6,7 +6,7 @@ import { cn } from "@/frontend/lib/utils";
 import type { ArtifactPartProps } from "@/shared/core";
 
 /**
- * The generic tool-call card: a quiet, collapsed one-liner per
+ * The generic tool-call card: a quiet, collapsed summary per
  * synchronous tool call (a plain verb plus the headline argument, e.g.
  * read's file name), expandable to the full input and output. Unregistered tools
  * still render nothing (lesson/message-row.tsx's registry default); this card is only
@@ -76,7 +76,7 @@ export function ToolCallCard({ part }: ArtifactPartProps) {
 				<span className={failed ? "text-ans-wrong" : "text-ink"}>
 					{DONE_LABEL[tool] ?? tool}
 				</span>
-				{arg && <span className="truncate" title={arg}>{arg}</span>}
+					{arg && <span className="min-w-0 wrap-anywhere" title={arg}>{arg}</span>}
 				<PixelIcon name="chevron" className={cn("shrink-0 transition-transform duration-(--lh-dur) ease-(--lh-ease-out)", open && "rotate-90")} />
 			</button>
 			{fold.mounted && (
