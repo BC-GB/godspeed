@@ -96,6 +96,34 @@ jobs:
             echo "app=false" >> "$GITHUB_OUTPUT"
           fi
 
+  isolated:
+    name: Isolated Study from a clean clone
+    needs: changes
+    if: github.repository == 'BC-GB/godspeed' && needs.changes.outputs.app == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build and start isolated Study
+        run: |
+          set -euo pipefail
+          export POWERSHELL_TELEMETRY_OPTOUT=1
+          export ProgramFiles="$RUNNER_TEMP/godspeed-program-files"
+          docker context create desktop-linux --docker host=unix:///var/run/docker.sock
+          docker_dir="$ProgramFiles/Docker/Docker/resources/bin"
+          mkdir -p "$docker_dir"
+          ln -s "$(command -v docker)" "$docker_dir/docker.exe"
+          launch() { pwsh -NoLogo -NoProfile -NonInteractive -File deploy/isolated/Godspeed.ps1 "$@"; }
+          trap 'launch -Action Stop' EXIT
+          launch -Action Build
+          launch
+          study_key=$(launch -Action StudyKey)
+          [[ "$study_key" =~ ^[a-f0-9]{64}$ ]]
+          curl --fail --silent --show-error --max-time 5 --resolve godspeed.localhost:3228:127.0.0.1 \
+            http://godspeed.localhost:3228/unlock >/dev/null
+
   desktop:
     name: Desktop (${{ matrix.platform }})
     needs: changes

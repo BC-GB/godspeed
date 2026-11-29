@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('Start','Stop','Status','StudyKey','OpenAccount','AccountKey','CloseAccount','AccountStatus','RecordAccountApproval')]
+    [ValidateSet('Build','Start','Stop','Status','StudyKey','OpenAccount','AccountKey','CloseAccount','AccountStatus','RecordAccountApproval')]
     [string] $Action = 'Start',
     [ValidatePattern('^[A-Za-z0-9._-]{1,120}$')]
     [string] $Model,
@@ -13,6 +13,12 @@ param(
 $ErrorActionPreference = 'Stop'
 $docker = Join-Path $env:ProgramFiles 'Docker\Docker\resources\bin\docker.exe'
 if (-not (Test-Path -LiteralPath $docker -PathType Leaf)) { throw 'Docker Desktop is required.' }
+. (Join-Path $PSScriptRoot 'Images.ps1')
+if ($Action -eq 'Build') {
+    Build-IsolatedImages
+    return
+}
+
 $project = 'godspeed-native'
 $compose = @('compose','--project-name',$project,'--file',(Join-Path $PSScriptRoot 'compose.yaml'),'--profile','account','--profile','tutor')
 $provider = [bool]($AuthIPv4 -or $ApiIPv4)
@@ -51,39 +57,41 @@ function Read-Key([string] $Service, [string] $Path) {
     return $key
 }
 
-switch ($Action) {
-    'Status' { Invoke-Compose ps --all; return }
-    'Stop' { Invoke-Compose down --remove-orphans; return }
-    'StudyKey' { Read-Key view /tmp/study-access-key; return }
-    'AccountKey' { Read-Key account /tmp/account-access-key; return }
-    'OpenAccount' {
-        Start-Process 'http://127.0.0.1:3229/account.html'
-        Write-Output 'Unlock with user godspeed and the private access key from -Action AccountKey.'
-        return
-    }
-    'CloseAccount' { Invoke-Compose stop account account-net; return }
-    'AccountStatus' { Invoke-Compose run --rm --no-deps -T admission status; return }
-    'RecordAccountApproval' {
-        if (-not $AccountApprovalFile) { throw 'Provide the approved account record using -AccountApprovalFile.' }
-        $file = Get-Item -LiteralPath $AccountApprovalFile
-        if ($file.PSIsContainer -or $file.Length -gt 4096) { throw 'Expected a private account approval file.' }
-        Get-Content -LiteralPath $file.FullName -Raw |
-            & $docker --context desktop-linux @compose run --rm --no-deps -T admission approve
-        if ($LASTEXITCODE -ne 0) { throw 'Godspeed account approval failed.' }
-        return
-    }
-}
-
-$services = @('view','broker')
-$disabled = @()
-if ($Model) { $services += @('tutor') } else { $disabled += @('tutor') }
-if ($AccountSetup) { $services += @('account') } else { $disabled += @('account','account-net') }
-$names = @('GODSPEED_TEACHER_MODEL','LH_AUTH_IPV4','LH_API_IPV4','COMPOSE_DISABLE_ENV_FILE')
+$names = @('GODSPEED_TEACHER_MODEL','LH_AUTH_IPV4','LH_API_IPV4','COMPOSE_DISABLE_ENV_FILE','COMPOSE_ENV_FILES') + @($imageVariables.Values)
 $previous = @{}
 foreach ($name in $names) { $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 
 try {
+    foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
     $env:COMPOSE_DISABLE_ENV_FILE = '1'
+    if ($Action -in @('Start','AccountStatus','RecordAccountApproval')) { Use-IsolatedImages }
+    switch ($Action) {
+        'Status' { Invoke-Compose ps --all; return }
+        'Stop' { Invoke-Compose down --remove-orphans; return }
+        'StudyKey' { Read-Key view /tmp/study-access-key; return }
+        'AccountKey' { Read-Key account /tmp/account-access-key; return }
+        'OpenAccount' {
+            Start-Process 'http://127.0.0.1:3229/account.html'
+            Write-Output 'Unlock with user godspeed and the private access key from -Action AccountKey.'
+            return
+        }
+        'CloseAccount' { Invoke-Compose stop account account-net; return }
+        'AccountStatus' { Invoke-Compose run --rm --no-deps -T admission status; return }
+        'RecordAccountApproval' {
+            if (-not $AccountApprovalFile) { throw 'Provide the approved account record using -AccountApprovalFile.' }
+            $file = Get-Item -LiteralPath $AccountApprovalFile
+            if ($file.PSIsContainer -or $file.Length -gt 4096) { throw 'Expected a private account approval file.' }
+            Get-Content -LiteralPath $file.FullName -Raw |
+                & $docker --context desktop-linux @compose run --rm --no-deps -T admission approve
+            if ($LASTEXITCODE -ne 0) { throw 'Godspeed account approval failed.' }
+            return
+        }
+    }
+
+    $services = @('view','broker')
+    $disabled = @()
+    if ($Model) { $services += @('tutor') } else { $disabled += @('tutor') }
+    if ($AccountSetup) { $services += @('account') } else { $disabled += @('account','account-net') }
     $env:GODSPEED_TEACHER_MODEL = $Model
     if ($provider) {
         foreach ($pin in @($AuthIPv4, $ApiIPv4)) {

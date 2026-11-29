@@ -9,7 +9,7 @@ x-restricted: &restricted
 
 x-firewall: &firewall
   <<: *restricted
-  image: sha256:8a01f5677802c9396fa5284a71bc0ff98cb52eb38c82963906c54e8e59234183
+  image: "${GODSPEED_FIREWALL_IMAGE:-godspeed-build-required:firewall}"
   user: "0:0"
   cap_add: [NET_ADMIN, SETPCAP]
   mem_limit: 64m
@@ -19,7 +19,7 @@ services:
   prepare:
     <<: *restricted
     profiles: [prepare]
-    image: &view sha256:fa4005549da683511c553c5d1e0dfe453b5ad7f8343985eeb6c7f00b20e0110a
+    image: &view "${GODSPEED_VIEW_IMAGE:-godspeed-build-required:view}"
     user: "0:0"
     network_mode: none
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
@@ -36,7 +36,7 @@ services:
       - tunnel:/egress
   study:
     <<: *restricted
-    image: sha256:2ee4ee1d951b871698470f2ad51b7fb37d6ad280f53e9967534863ad1c0182d6
+    image: "${GODSPEED_STUDY_IMAGE:-godspeed-build-required:study}"
     network_mode: none
     init: true
     pids_limit: 96
@@ -73,7 +73,7 @@ services:
       retries: 8
   broker:
     <<: *restricted
-    image: &broker sha256:05f84b34571d01a8a85fdf6fd944b382b612064661b72dcf3da4e1c591c5ff88
+    image: &broker "${GODSPEED_BROKER_IMAGE:-godspeed-build-required:broker}"
     network_mode: none
     init: true
     command: [node, server.mjs]
@@ -97,7 +97,7 @@ services:
   tutor:
     <<: *restricted
     profiles: [tutor]
-    image: sha256:06cef88c9ca17d4e9a5ef3329111d398cfb775ed82a5f1ec0910c7a44a8fb240
+    image: "${GODSPEED_TUTOR_IMAGE:-godspeed-build-required:tutor}"
     network_mode: none
     init: true
     restart: "on-failure:5"

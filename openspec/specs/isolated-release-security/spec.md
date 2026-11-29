@@ -15,6 +15,11 @@ An isolated package SHALL record its commit, source tree, build inputs, image id
 - **WHEN** an upstream release or fork build appears
 - **THEN** the installed package SHALL continue using its approved inputs until the owner installs a verified replacement
 
+#### Scenario: The owner builds from a clean checkout
+
+- **WHEN** the owner explicitly builds a reviewed fork commit
+- **THEN** the build SHALL use the committed source and pinned public inputs, and the launcher SHALL verify the resulting local image identities against that commit before starting Study
+
 ### Requirement: Isolate host data and credentials
 
 Study SHALL start signed out with provider access disabled. Its services SHALL receive only approved environment values and role-specific storage. Study and tutor SHALL have no access to host home directories, browser profiles, the Docker socket, API keys or broker credentials. An explicitly enabled provider path SHALL use the broker, require the spending lock and avoid API-key fallback.

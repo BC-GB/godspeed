@@ -54,6 +54,7 @@ The hooks are the files in `.githooks`. `npm install` points git at them for eve
 | A heading drawn with classes of its own instead of `.lh-page-title`, `.lh-card-title` or `.lh-inner-title` | `tests/repo/headings.test.ts` | `tests/repo/exceptions/own-headings.json` |
 | A small grey label (`text-sm` or `text-xs` in a quiet ink) | `tests/repo/small-labels.test.ts` | `tests/repo/exceptions/small-labels.json` |
 | A broken screen layout | `npm run layout` (not part of `check`) | `scripts/layout-screens.mjs` |
+| A fresh fork checkout that cannot build and start isolated Study | The Isolated Study from a clean clone job in `.github/workflows/ci.yml` | `deploy/isolated/Godspeed.ps1` |
 | A list of exceptions that grew | `tests/repo/ratchet.test.ts` | `tests/repo/exceptions/` |
 
 ## Exceptions

@@ -1,6 +1,6 @@
 services:
   egress:
-    image: sha256:05f84b34571d01a8a85fdf6fd944b382b612064661b72dcf3da4e1c591c5ff88
+    image: "${GODSPEED_BROKER_IMAGE:-godspeed-build-required:broker}"
     command: [node, egress.mjs]
     network_mode: service:egress-net
     depends_on:
@@ -23,7 +23,7 @@ services:
       timeout: 2s
       retries: 20
   egress-net:
-    image: sha256:5d18f8aacf40e5efe0322bb067f99148f5e3acdc7c2c201b549da791c5845d4c
+    image: "${GODSPEED_EGRESS_IMAGE:-godspeed-build-required:egress}"
     user: "0:0"
     read_only: true
     cap_drop: [ALL]

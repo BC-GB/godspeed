@@ -4,7 +4,7 @@
 
 ## Start with isolated Study
 
-This fork’s verified package runs Godspeed Study in a browser on Windows x64 with Docker Desktop’s Linux engine. It starts signed out with provider access off. Use the approved ZIP and its bundled instructions for PDF import, citations, and notes. [Isolated Study installation](deploy/isolated/README.md)
+Clone this fork to build and run Godspeed Study in a browser on Windows x64 with Docker Desktop’s Linux engine. The isolated deployment starts signed out with provider access off. [Isolated Study installation](deploy/isolated/README.md)
 
 ## Upstream Godspeed
 

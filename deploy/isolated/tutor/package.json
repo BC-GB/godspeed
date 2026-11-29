@@ -1,0 +1,9 @@
+{
+  "name": "godspeed-tutor-runtime",
+  "version": "0.0.0",
+  "private": true,
+  "dependencies": {
+    "tsx": "4.23.12",
+    "@silvia-odwyer/photon-node": "0.3.4"
+  }
+}
