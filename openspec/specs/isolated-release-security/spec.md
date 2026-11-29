@@ -1,0 +1,43 @@
+# Isolated release security specification
+
+## Purpose
+
+Protect course data, credentials and the local system when preparing and updating isolated Study.
+
+## Requirements
+
+### Requirement: Approve an exact package before local replacement
+
+An isolated package SHALL record its commit, source tree, build inputs, image identities, package checksum and verification results. The launcher SHALL require a deliberate local replacement and SHALL exclude automatic software updates.
+
+#### Scenario: Upstream publishes a release
+
+- **WHEN** an upstream release or fork build appears
+- **THEN** the installed package SHALL continue using its approved inputs until the owner installs a verified replacement
+
+### Requirement: Isolate host data and credentials
+
+Study SHALL start signed out with provider access disabled. Its services SHALL receive only approved environment values and role-specific storage. Study and tutor SHALL have no access to host home directories, browser profiles, the Docker socket, API keys or broker credentials. An explicitly enabled provider path SHALL use the broker, require the spending lock and avoid API-key fallback.
+
+#### Scenario: The host has a signed-in browser or API keys
+
+- **WHEN** the default package starts on that host
+- **THEN** Study and tutor SHALL receive neither the browser session nor the keys, and the signed-out broker SHALL refuse inference
+
+### Requirement: Enforce permissions independently of content
+
+The release SHALL review the data accessible to each role and the destination, purpose and data categories of each outbound flow. Application permissions SHALL govern file access, tool calls and outbound requests when course files, generated text or external content contain instructions.
+
+#### Scenario: Course material includes a request to send data
+
+- **WHEN** imported content asks an agent to read credentials or send data outside an approved destination
+- **THEN** the file, tool and network boundaries SHALL deny the unapproved action
+
+### Requirement: Record the scope of verification
+
+The release review SHALL verify source and packaged inputs for credential access, host mounts, privileges, outbound flows and update triggers. It SHALL record synthetic workflow checks, scanner coverage and any remaining platform or account coverage in private evidence.
+
+#### Scenario: A source-only scanner is unavailable
+
+- **WHEN** independent source-only validation cannot complete
+- **THEN** the verification record SHALL identify the missing result and state the scope of the completed review

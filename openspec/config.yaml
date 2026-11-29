@@ -1,0 +1,7 @@
+schema: spec-driven
+
+context: |
+  This fork follows bayshores/godspeed and selectively incorporates changes
+  from amosblomqvist/learnharness. BC-GB/learnharness supplies pinned isolation
+  components. The current package runs isolated Study on Windows x64 Docker
+  Desktop in Linux container mode. Keep private review evidence outside Git.

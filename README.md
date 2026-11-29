@@ -112,6 +112,8 @@ npm run check                  # everything CI runs
 
 `src/` is the React screens and `crates/` is the Rust server and the Tauri shell. The [development guide](docs/development.md) and [architecture](docs/architecture/README.md) have the rest. Bugs and requests go to [Issues](https://github.com/bayshores/godspeed/issues).
 
+The fork follows the [upstream maintenance](openspec/specs/upstream-maintenance/spec.md) and [isolated release security](openspec/specs/isolated-release-security/spec.md) specifications.
+
 ## License
 
 [AGPL-3.0](LICENSE). godspeed started as a fork of [LearnHarness](https://github.com/amosblomqvist/learnharness) by Amos Blomqvist, keeps its teaching method, and is under the same license.

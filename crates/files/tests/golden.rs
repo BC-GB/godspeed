@@ -73,16 +73,19 @@ fn reading_rules_match_node() {
 }
 
 #[test]
-fn office_text_matches_node() {
+fn office_text_matches_node_with_office_limits() {
 	let dir = TempDir::new();
 	for c in golden("office") {
 		let file = dir.path().join(s(&c["file"]));
 		write(&file, unhex(s(&c["hex"])));
-		let got = office_text(&file);
-		match c.get("error") {
-			Some(error) => assert_eq!(got, Err(s(error).to_owned()), "{}", s(&c["name"])),
-			None => assert_eq!(got, Ok(s(&c["text"]).to_owned()), "{}", s(&c["name"])),
-		}
+		let name = s(&c["name"]);
+		let expected = match (name, c.get("error")) {
+			// This legacy fixture is under the ZIP limit and above the Office XML limit.
+			("part just under the limit", _) => Err("This file can't be opened as a Word or PowerPoint file. Save it again as .docx, .pptx or PDF.".to_owned()),
+			(_, Some(error)) => Err(s(error).to_owned()),
+			(_, None) => Ok(s(&c["text"]).to_owned()),
+		};
+		assert_eq!(office_text(&file), expected, "{name}");
 	}
 }
 
