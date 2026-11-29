@@ -1,5 +1,5 @@
-//! Parity with Node for the study rules (tests/golden/study.json, recorded from the Node server). Every case is `{ args, result }`; the args
-//! feed the Rust function and its output must print the same JSON as the TypeScript result.
+//! Study rules from the Node recording (tests/golden/study.json). The cheat-sheet prompts cover
+//! drafts and imported PDFs. Every case feeds its `args` to Rust and compares the full `result`.
 
 use std::collections::{HashMap, HashSet};
 
