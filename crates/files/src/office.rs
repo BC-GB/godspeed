@@ -75,9 +75,9 @@ fn entity_text(name: &str) -> Option<&'static str> {
 }
 
 /// Text runs in reading order: breaks and tabs keep their spacing, paragraphs end a line.
-fn xml_text(xml: &str, run: &Re, limit: usize) -> Result<String, String> {
-	let matches = run.captures_up_to(xml, limit.saturating_add(1));
-	if matches.len() > limit {
+fn xml_text(xml: &str, run: &Re) -> Result<String, String> {
+	let matches = run.captures_up_to(xml, MAX_TEXT_RUNS + 1);
+	if matches.len() > MAX_TEXT_RUNS {
 		return Err(ZIP_LIMIT.to_owned());
 	}
 	let mut out = String::new();
@@ -89,14 +89,17 @@ fn xml_text(xml: &str, run: &Re, limit: usize) -> Result<String, String> {
 		} else {
 			out.push('\n');
 		}
+		if out.len() > MAX_TEXT_BYTES {
+			return Err(ZIP_LIMIT.to_owned());
+		}
 	}
 	let out = BLANK_BEFORE_BREAK.replace(&out, "\n");
 	Ok(trim(&BLANK_LINES.replace(&out, "\n\n")).to_owned())
 }
 
-fn docx_text(zip: &Zip) -> Result<String, String> {
-	let doc = zip.read("word/document.xml")?.ok_or(NOT_OFFICE)?;
-	xml_text(&from_utf8_lossy(&doc), &WORD_RUN, usize::MAX)
+fn docx_text(parts: &mut OfficeParts) -> Result<String, String> {
+	let doc = parts.read_text("word/document.xml")?.ok_or(NOT_OFFICE)?;
+	xml_text(&doc, &WORD_RUN)
 }
 
 /// Relationship targets by id, resolved against the part's folder (an id keeps its first place).
@@ -163,11 +166,11 @@ fn pptx_text(parts: &mut OfficeParts) -> Result<String, String> {
 	}
 	let mut text = String::new();
 	for (i, part) in slides.iter().enumerate() {
-		let body = xml_text(&parts.read_text(part)?.unwrap_or_default(), &SLIDE_RUN, MAX_TEXT_RUNS)?;
+		let body = xml_text(&parts.read_text(part)?.unwrap_or_default(), &SLIDE_RUN)?;
 		let notes_part = rel_targets(parts, part)?.into_iter().map(|(_, target)| target).find(|target| target.contains("/notesSlides/"));
 		let notes = match notes_part {
 			// The notes page repeats the slide number as a field: leave it out.
-			Some(notes_part) => xml_text(&FIELD.replace(&parts.read_text(&notes_part)?.unwrap_or_default(), ""), &SLIDE_RUN, MAX_TEXT_RUNS)?,
+			Some(notes_part) => xml_text(&FIELD.replace(&parts.read_text(&notes_part)?.unwrap_or_default(), ""), &SLIDE_RUN)?,
 			None => String::new(),
 		};
 		let notes = if notes.is_empty() { notes } else { format!("Notes:\n{notes}") };
@@ -189,11 +192,12 @@ fn pptx_text(parts: &mut OfficeParts) -> Result<String, String> {
 pub fn office_text(file: &Path) -> Result<String, String> {
 	let bytes = read_file_limited(file, MAX_ARCHIVE_BYTES, ZIP_LIMIT)?;
 	let zip = Zip::open_limited(bytes, NOT_OFFICE, MAX_ARCHIVE_ENTRIES)?;
+	let mut parts = OfficeParts { zip, remaining_bytes: MAX_TOTAL_XML_BYTES };
 	let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
 	if posix::extname(&name).to_lowercase() == ".pptx" {
-		pptx_text(&mut OfficeParts { zip, remaining_bytes: MAX_TOTAL_XML_BYTES })
+		pptx_text(&mut parts)
 	} else {
-		docx_text(&zip)
+		docx_text(&mut parts)
 	}
 }
 
@@ -214,8 +218,8 @@ mod tests {
 		let part = "word/document.xml";
 		let size = zip.read(part).unwrap().unwrap().len();
 		let mut parts = OfficeParts { zip, remaining_bytes: size };
-		assert!(parts.read_text(part).unwrap().is_some());
+		assert!(!docx_text(&mut parts).unwrap().is_empty());
 		assert_eq!(parts.remaining_bytes, 0);
-		assert_eq!(parts.read_text(part), Err(ZIP_LIMIT.to_owned()));
+		assert_eq!(docx_text(&mut parts), Err(ZIP_LIMIT.to_owned()));
 	}
 }
