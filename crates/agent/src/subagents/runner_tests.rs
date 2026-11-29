@@ -49,7 +49,7 @@ impl JobHost for Host {
 		&self.pdf
 	}
 	fn file_access(&self, _chat_id: &str) -> FileAccess {
-		FileAccess::new([self.tmp.clone(), Path::new(env!("CARGO_MANIFEST_DIR")).to_owned()])
+		FileAccess::new([self.dir.clone()])
 	}
 
 	fn job_aborts(&self) -> &JobAborts {
@@ -163,7 +163,8 @@ async fn a_failed_demo_records_its_notes_as_the_error() {
 #[tokio::test]
 async fn a_pdf_job_error_drops_the_failure_prefix() {
 	let host = setup("pdf", Vec::new(), no_demo());
-	let missing = host.dir.join("missing.pdf").to_string_lossy().into_owned();
+	let approved_root = gs_base::fsx::without_long_prefix(std::fs::canonicalize(&host.dir).unwrap());
+	let missing = approved_root.join("missing.pdf").to_string_lossy().into_owned();
 	let id = job(&host, "pdf", Some(json!({ "path": format!("  {missing} "), "question": 5 })));
 	let record = run(&host, &id).await;
 	assert_eq!(record["error"], Json::from(format!("ENOENT: no such file or directory, stat '{missing}'")));
