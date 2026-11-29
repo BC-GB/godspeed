@@ -5,7 +5,7 @@
  * or a string of the Rust code (the server sends a topic's color as `var(--lh-ramp-3)`); a theme token
  * is used through its Tailwind utility (`--color-muted` by `bg-muted`, `--radius-xl` by `rounded-xl`),
  * `--text-xs--line-height` with `--text-xs`, and Tailwind's `--default-transition-*` by any
- * `transition` utility. A name the code builds at run time (`--lh-space-${color}`) makes every
+ * `transition` utility that reads the defaults. A name the code builds at run time (`--lh-space-${color}`) makes every
  * name that starts with the part before `${` used. Comments of
  * the stylesheet and of the code count for nothing. Tailwind also reads the files an `@source`
  * line names, so a utility a library's own code writes there is used.
@@ -67,7 +67,7 @@ function unused(sheet: Sheet, uses: ReturnType<typeof usesIn>): string[] {
 		return [...uses.classes].some((name) => new RegExp(`^${before}-${own}$`).test(name));
 	};
 	// Tailwind's own `--default-transition-*` is what a transition utility given no time of its own takes.
-	const defaultOf = (property: string) => property.startsWith("--default-transition-") && [...uses.classes].some((name) => /^transition(-|$)/.test(name));
+	const defaultOf = (property: string) => property.startsWith("--default-transition-") && [...uses.classes].some((name) => name !== "transition-none" && /^transition(-|$)/.test(name));
 	const classes = [...sheet.classes].filter((name) => !uses.classes.has(name) && !builtFrom(name)).map((name) => `.${name}`);
 	// `--text-xs--line-height` goes with `--text-xs`.
 	const properties = [...sheet.properties].filter((name) => !uses.reads.has(name) && !uses.reads.has(name.replace(/(?<=\w)--[\w-]+$/, "")) && !builtFrom(name) && !utilityOf(name) && !defaultOf(name));
@@ -132,7 +132,7 @@ describe("the stylesheet reader", () => {
 	it("gives a transition utility Tailwind's default time and curve", () => {
 		const sheet = definedIn("@theme inline { --default-transition-duration: 160ms; --default-transition-timing-function: ease-out; }");
 		assert.deepEqual(unused(sheet, usesIn('<p className="transition-colors" />')), []);
-		assert.deepEqual(unused(sheet, usesIn('<p className="lh-row" />')), ["--default-transition-duration", "--default-transition-timing-function"]);
+		assert.deepEqual(unused(sheet, usesIn('<p className="transition-none" />')), ["--default-transition-duration", "--default-transition-timing-function"]);
 	});
 
 	it("reads a color the server sends from a string of the Rust code, not from a comment or a test", () => {

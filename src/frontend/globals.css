@@ -36,7 +36,7 @@
 }
 /* A ring lies outside its box, where a cut corner's box would cut it: the cut lifts while the ring shows.
    A field keeps its cut, as its edge lies inside it. */
-:root[data-tab-focus] .lh-notch:is(:focus-visible, :has(:focus-visible)):not(input, textarea, select, :has(> :is(input, textarea):focus)) {
+:root[data-tab-focus] .lh-notch:is(:focus-visible, :has(:focus-visible)):not(input, textarea, select, .lh-well:has(> :is(input, textarea):focus)) {
 	clip-path: none;
 }
 /* A field that holds the keyboard, clicked or reached by Tab, wears a 2px edge in the ring's ink.
