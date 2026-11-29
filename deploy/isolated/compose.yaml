@@ -64,6 +64,8 @@ services:
     environment:
       GODSPEED_PUBLIC_ORIGIN: &study-origin "http://godspeed.localhost:3228"
       GODSPEED_LOCAL_ACCESS: "${GODSPEED_LOCAL_ACCESS:-0}"
+      GODSPEED_TAILNET_ORIGIN: "${GODSPEED_TAILNET_ORIGIN:-}"
+      GODSPEED_TAILNET_LOGIN: "${GODSPEED_TAILNET_LOGIN:-}"
     depends_on:
       study: {condition: service_healthy}
       view-net: {condition: service_healthy}

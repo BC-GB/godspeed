@@ -14,7 +14,9 @@ Build uses the committed source and fetches pinned Linux build inputs, checksum-
 
 Open http://godspeed.localhost:3228/unlock and use `godspeed` and the Study key. The default start is signed out with provider access off. Import a copy of a course PDF to read it and work with citations and notes.
 
-For use on this computer, start with `-Action Start -StudyAccess Local` on Docker Engine 28 or later and open http://godspeed.localhost:3228 directly. The launcher saves that choice in the local checkout. Use `-Action Start -StudyAccess Key` to require the Study key again. Use key access when putting Study behind a proxy.
+For use on this computer, start with `-Action Start -StudyAccess Local` on Docker Engine 28 or later and open http://godspeed.localhost:3228 directly. The launcher saves that choice in the local checkout. Use `-Action Start -StudyAccess Key` to require the Study key again. Use key access for proxies other than the Tailscale configuration below.
+
+For access from your own Tailscale devices, add `-TailnetPort 10000` to your usual Local start command and run `tailscale serve --bg --https=10000 http://127.0.0.1:3228`. Use an unused Tailscale HTTPS port and the same number in both commands. The launcher saves the HTTPS address and pins the current Tailscale account. Devices signed in to that account can study without a separate Godspeed login. ChatGPT sign-in stays on the laptop. To turn off this access, run `tailscale serve --https=10000 off` and use `-TailnetPort 0` when starting Godspeed.
 
 When started with `-AccountSetup` and the verified provider addresses, open **Settings → Teacher** in local Study. **Connect ChatGPT** opens OpenAI in the current tab and returns to Teacher after sign-in. Teacher shows the connection and whether the tutor is enabled. The isolated broker stores the credentials and requires ChatGPT plan permission. Local Study follows the usage limits and credit preferences set in ChatGPT. Key access uses the local plan-only approval record.
 

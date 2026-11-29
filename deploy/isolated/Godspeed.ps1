@@ -4,6 +4,8 @@ param(
     [string] $Action = 'Start',
     [ValidateSet('Key','Local')]
     [string] $StudyAccess,
+    [ValidateRange(0,65535)]
+    [int] $TailnetPort,
     [ValidatePattern('^[A-Za-z0-9._-]{1,120}$')]
     [string] $Model,
     [switch] $AccountSetup,
@@ -66,7 +68,34 @@ function Get-StudyAccessMode {
     return $mode
 }
 
-$names = @('GODSPEED_LOCAL_ACCESS','GODSPEED_TEACHER_MODEL','GODSPEED_PROVIDER_PLAN','LH_AUTH_IPV4','LH_API_IPV4','COMPOSE_DISABLE_ENV_FILE','COMPOSE_ENV_FILES') + @($imageVariables.Values)
+function Get-TailnetStudy {
+    if (-not $configureTailnet) {
+        $saved = & git -C $PSScriptRoot config --local --get godspeed.tailnetStudy
+        if ($LASTEXITCODE -eq 1) { return 'off' }
+        if ($LASTEXITCODE -ne 0 -or -not $saved) { throw 'Could not read the saved Tailscale Study access.' }
+        return $saved
+    }
+    if ($TailnetPort -eq 0) { return 'off' }
+    $tailscale = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
+    if (-not (Test-Path -LiteralPath $tailscale -PathType Leaf)) { throw 'Tailscale is required for Study sharing.' }
+    $status = & $tailscale status --json
+    if ($LASTEXITCODE -ne 0 -or -not $status) { throw 'Could not read the Tailscale connection.' }
+    $tailnet = $status | ConvertFrom-Json
+    if ($tailnet.BackendState -cne 'Running' -or -not $tailnet.Self -or -not $tailnet.User) {
+        throw 'Connect Tailscale with your own account to share Study.'
+    }
+    $dnsName = ([string]$tailnet.Self.DNSName).TrimEnd('.')
+    $owner = $tailnet.User.PSObject.Properties[[string]$tailnet.Self.UserID].Value.LoginName
+    if ($dnsName -cnotmatch '^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.){2,}ts\.net$' -or
+        $tailnet.CertDomains -cnotcontains $dnsName -or $owner -cnotmatch '^[A-Za-z0-9][A-Za-z0-9_.+@-]{0,253}$') {
+        throw 'Connect Tailscale with your own account and verify that Tailscale HTTPS is enabled.'
+    }
+    $address = if ($TailnetPort -eq 443) { "https://$dnsName" } else { "https://$($dnsName):$TailnetPort" }
+    return "$address $owner"
+}
+
+$configureTailnet = $PSBoundParameters.ContainsKey('TailnetPort')
+$names = @('GODSPEED_LOCAL_ACCESS','GODSPEED_TAILNET_ORIGIN','GODSPEED_TAILNET_LOGIN','GODSPEED_TEACHER_MODEL','GODSPEED_PROVIDER_PLAN','LH_AUTH_IPV4','LH_API_IPV4','COMPOSE_DISABLE_ENV_FILE','COMPOSE_ENV_FILES') + @($imageVariables.Values)
 $previous = @{}
 foreach ($name in $names) { $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 
@@ -102,12 +131,24 @@ try {
     }
 
     $accessMode = Get-StudyAccessMode
+    $tailnetStudy = 'off'
+    $tailnetOrigin = $null
+    if ($configureTailnet -and $TailnetPort -ne 0 -and $accessMode -ne 'Local') {
+        throw 'Tailscale Study access requires -StudyAccess Local.'
+    }
     if ($accessMode -eq 'Local') {
         $engineVersion = & $docker --context desktop-linux version --format '{{.Server.Version}}'
         if ($LASTEXITCODE -ne 0 -or $engineVersion -notmatch '^(\d+)\.' -or [int] $Matches[1] -lt 28) {
             throw 'Local Study access requires Docker Engine 28 or later for loopback-only publishing.'
         }
         $env:GODSPEED_LOCAL_ACCESS = '1'
+        $tailnetStudy = Get-TailnetStudy
+        if ($tailnetStudy -cne 'off') {
+            $tailnetOrigin, $tailnetLogin = $tailnetStudy -split ' ', 2
+            if (-not $tailnetOrigin -or -not $tailnetLogin) { throw 'The saved Tailscale Study access is incomplete.' }
+            $env:GODSPEED_TAILNET_ORIGIN = $tailnetOrigin
+            $env:GODSPEED_TAILNET_LOGIN = $tailnetLogin
+        }
     }
 
     $services = @('view','broker')
@@ -135,8 +176,10 @@ try {
     Invoke-Compose run --rm --no-deps --remove-orphans prepare
     Invoke-Compose up --detach --wait --wait-timeout 55 --no-build --remove-orphans @services
     if ($StudyAccess) { Invoke-SourceGit config --local godspeed.studyAccess $accessMode }
+    if ($configureTailnet) { Invoke-SourceGit config --local godspeed.tailnetStudy $tailnetStudy }
     if ($accessMode -eq 'Local') { Write-Output 'Open Godspeed at http://godspeed.localhost:3228 on this computer.' }
     else { Write-Output 'Open Godspeed at http://godspeed.localhost:3228/unlock. Unlock as user godspeed with the private key from -Action StudyKey.' }
+    if ($tailnetOrigin) { Write-Output "Open Godspeed at $tailnetOrigin on your devices signed in to the same Tailscale account." }
     if ($AccountSetup) {
         if ($accessMode -eq 'Local') { Write-Output 'Connect ChatGPT in Settings, under Teacher.' }
         else { Write-Output 'Use -Action OpenAccount to open the separate account window and -Action AccountKey for its private access key.' }

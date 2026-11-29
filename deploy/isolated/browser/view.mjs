@@ -7,4 +7,6 @@ gateway({
 	teacherSocket: "/teacher/account.sock",
 	keyFile: "/tmp/study-access-key",
 	localAccess: process.env.GODSPEED_LOCAL_ACCESS === "1",
+	tailnetOrigin: process.env.GODSPEED_TAILNET_ORIGIN,
+	tailnetLogin: process.env.GODSPEED_TAILNET_LOGIN,
 }).listen(8080, "0.0.0.0");

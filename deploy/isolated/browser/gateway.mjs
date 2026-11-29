@@ -57,11 +57,16 @@ async function readSmall(stream, limit) {
 	return Buffer.concat(chunks).toString("utf8");
 }
 
-export function gateway({ publicOrigin, keyFile, socketPath, teacherSocket = "", localAccess = false, now = Date.now }) {
+export function gateway({ publicOrigin, keyFile, socketPath, teacherSocket = "", localAccess = false, tailnetOrigin = "", tailnetLogin = "", now = Date.now }) {
 	const origin = new URL(publicOrigin);
 	const loopback = origin.hostname === "godspeed.localhost" || origin.hostname === "127.0.0.1";
 	if (origin.origin !== publicOrigin || (origin.protocol !== "https:" && (origin.protocol !== "http:" || !loopback))) throw new Error("Use an HTTPS origin or a loopback origin.");
 	if (localAccess && (!loopback || origin.protocol !== "http:")) throw new Error("Local Study access requires an HTTP loopback origin.");
+	const tailnet = tailnetOrigin ? new URL(tailnetOrigin) : null;
+	if ((tailnet || tailnetLogin) && (!localAccess || !tailnet || tailnet.origin !== tailnetOrigin || tailnet.protocol !== "https:" ||
+		!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.){2,}ts\.net$/.test(tailnet.hostname) || !/^[A-Za-z0-9][A-Za-z0-9_.+@-]{0,253}$/.test(tailnetLogin))) {
+		throw new Error("Tailscale Study access requires local mode, an HTTPS Tailscale origin, and the owner's login.");
+	}
 	if (!socketPath?.startsWith("/")) throw new Error("Configure a private Unix socket.");
 	if (!localAccess && !keyFile?.startsWith("/")) throw new Error("Configure a private Study access key file.");
 	let expected;
@@ -106,14 +111,24 @@ export function gateway({ publicOrigin, keyFile, socketPath, teacherSocket = "",
 		res.setHeader("Referrer-Policy", "no-referrer");
 		res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
 		res.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; frame-src 'self' blob: data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'");
-		if (req.headers.host !== origin.host || (req.headers.origin && req.headers.origin !== origin.origin)) return reply(403);
-		if (localAccess && ("forwarded" in req.headers || "x-forwarded-for" in req.headers || "x-forwarded-host" in req.headers)) return reply(403);
+		const onTailnet = tailnet !== null && req.headers.host === tailnet.host;
+		const onLaptop = localAccess && !onTailnet;
+		const browserOrigin = onTailnet ? tailnet : origin;
+		if (req.headers.host !== browserOrigin.host || (req.headers.origin && req.headers.origin !== browserOrigin.origin)) return reply(403);
+		if (onTailnet) {
+			// Serve verifies the login and replaces client-supplied identity headers before connecting to loopback.
+			if (req.headers["tailscale-user-login"] !== tailnetLogin || req.headers["x-forwarded-host"] !== tailnet.host ||
+				req.headers["x-forwarded-proto"] !== "https" || "forwarded" in req.headers || "tailscale-funnel-request" in req.headers) return reply(403);
+		} else if (onLaptop && ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "tailscale-user-login", "tailscale-funnel-request"].some((header) => header in req.headers)) {
+			return reply(403);
+		}
 		const target = req.url ?? "";
-		// The OpenAI callback returns here as a top-level browser navigation.
-		const fromSignIn = localAccess && req.method === "GET" && target === "/settings?section=teacher" && !req.headers.origin &&
+		// OpenAI returns to local Teacher settings, and other devices can follow the shared Study link.
+		const arriving = req.method === "GET" && !req.headers.origin &&
 			req.headers["sec-fetch-mode"] === "navigate" && req.headers["sec-fetch-dest"] === "document";
-		if (!fromSignIn && req.headers["sec-fetch-site"] && !["same-origin", "none"].includes(req.headers["sec-fetch-site"])) return reply(403);
-		if (!["GET", "HEAD"].includes(req.method) && req.headers.origin !== origin.origin) return reply(403);
+		const entryPage = (onLaptop && target === "/settings?section=teacher") || (onTailnet && ["/", "/space"].includes(target));
+		if (!(arriving && entryPage) && req.headers["sec-fetch-site"] && !["same-origin", "none"].includes(req.headers["sec-fetch-site"])) return reply(403);
+		if (!["GET", "HEAD"].includes(req.method) && req.headers.origin !== browserOrigin.origin) return reply(403);
 		const path = target.split("?", 1)[0];
 		if (!/^\/(?!\/)[a-zA-Z0-9_.\/@+,-]*$/.test(path) || path.split("/").some((segment) => segment === "." || segment === "..")) return reply(400);
 		const size = Number(req.headers["content-length"] ?? "0");
@@ -136,9 +151,9 @@ export function gateway({ publicOrigin, keyFile, socketPath, teacherSocket = "",
 			return res.end();
 		}
 		const teacherStatus = localAccess && target === "/api/agent/health" && ["GET", "POST"].includes(req.method);
-		const teacherLogin = localAccess && target === "/api/agent/login" && req.method === "POST";
+		const teacherLogin = onLaptop && target === "/api/agent/login" && req.method === "POST";
 		const teacher = teacherStatus || teacherLogin;
-		if (!teacher && !permitted(req.method, path, localAccess)) return reply(404);
+		if (!teacher && !permitted(req.method, path, onLaptop)) return reply(404);
 		if (!authenticated(req)) {
 			res.setHeader("WWW-Authenticate", 'Basic realm="Godspeed Study"');
 			return reply(401, "Use the private Godspeed Study access key.");

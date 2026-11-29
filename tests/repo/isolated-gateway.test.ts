@@ -10,15 +10,19 @@ import { teacherAccount } from "../../deploy/isolated/teacher-account.mjs";
 
 const loopbackOrigin = "http://godspeed.localhost:3228";
 const sharedOrigin = "https://study.example.test";
+const tailnetOrigin = "https://study.private-example.ts.net";
+const tailnetLogin = "learner@example.test";
+const tailnetHost = new URL(tailnetOrigin).host;
+const serveHeaders = { host: tailnetHost, "x-forwarded-host": tailnetHost, "x-forwarded-proto": "https", "tailscale-user-login": tailnetLogin };
 const socketTest = { skip: process.platform === "win32", timeout: 5_000 };
 
-async function fixture(t: TestContext, origin: string, localAccess: boolean, account?: Server) {
+async function fixture(t: TestContext, origin: string, localAccess: boolean, account?: Server, tailnet?: { tailnetOrigin: string; tailnetLogin: string }) {
 	const directory = await mkdtemp(join(tmpdir(), "godspeed-gateway-"));
 	const socketPath = join(directory, "study.sock");
 	const keyFile = join(directory, "key");
 	const teacherSocket = join(directory, "teacher.sock");
 	const upstream = createServer((req, res) => res.end(req.url)).listen(socketPath);
-	const view = gateway({ publicOrigin: origin, keyFile, socketPath, teacherSocket, localAccess }).listen(0, "127.0.0.1");
+	const view = gateway({ publicOrigin: origin, keyFile, socketPath, teacherSocket, localAccess, ...tailnet }).listen(0, "127.0.0.1");
 	const close = (server: Server) => new Promise<void>(resolve => server.close(() => resolve()));
 	t.after(async () => {
 		await Promise.all([close(view), close(upstream), account && close(account)]);
@@ -114,6 +118,64 @@ test("key access still challenges browsers and accepts the current Study key", s
 
 test("local Study refuses a public HTTPS origin", () => {
 	assert.throws(() => gateway({ publicOrigin: sharedOrigin, keyFile: "/key", socketPath: "/study.sock", localAccess: true }), /requires an HTTP loopback origin/);
+});
+
+test("tailnet Study requires an HTTPS Tailscale origin and a login in local mode", () => {
+	const options = { publicOrigin: loopbackOrigin, keyFile: "/key", socketPath: "/study.sock", localAccess: true, tailnetOrigin, tailnetLogin };
+	assert.throws(() => gateway({ ...options, localAccess: false }));
+	assert.throws(() => gateway({ ...options, tailnetLogin: "" }));
+	assert.throws(() => gateway({ ...options, tailnetOrigin: "" }));
+	assert.throws(() => gateway({ ...options, tailnetOrigin: "http://study.private-example.ts.net" }));
+	assert.throws(() => gateway({ ...options, tailnetOrigin: sharedOrigin }));
+	assert.throws(() => gateway({ ...options, tailnetOrigin: `${tailnetOrigin}/space` }));
+});
+
+test("tailnet Study accepts only the owner's verified Serve requests", socketTest, async t => {
+	const { call } = await fixture(t, loopbackOrigin, true, undefined, { tailnetOrigin, tailnetLogin });
+	assert.equal((await call("/api/spaces")).body, "/api/spaces");
+	assert.equal((await call("/api/spaces", serveHeaders)).body, "/api/spaces");
+	assert.equal((await call("/api/spaces", { ...serveHeaders, origin: tailnetOrigin }, "POST", "{}")).status, 200);
+	assert.equal((await call("/api/spaces", serveHeaders, "POST", "{}")).status, 403);
+	for (const headers of [
+		{ host: tailnetHost },
+		{ ...serveHeaders, "tailscale-user-login": "other@example.test" },
+		{ ...serveHeaders, "tailscale-user-login": [tailnetLogin, tailnetLogin] },
+		{ ...serveHeaders, "tailscale-funnel-request": "?1" },
+		{ ...serveHeaders, "x-forwarded-host": new URL(loopbackOrigin).host },
+		{ ...serveHeaders, "x-forwarded-proto": "http" },
+		{ ...serveHeaders, forwarded: "proto=https" },
+		{ ...serveHeaders, origin: loopbackOrigin },
+		{ ...serveHeaders, host: new URL(loopbackOrigin).host },
+	]) {
+		assert.equal((await call("/api/spaces", headers)).status, 403);
+	}
+	const bookmark = await call("/unlock", serveHeaders);
+	assert.equal(bookmark.status, 303);
+	assert.equal(bookmark.headers.location, "/");
+});
+
+test("tailnet Study keeps account setup and local settings off the shared route", socketTest, async t => {
+	const requests: (string | undefined)[] = [];
+	const account = createServer((req, res) => {
+		requests.push(req.url);
+		res.setHeader("content-type", "application/json").end('{"isolatedTutor":"enabled"}');
+	});
+	const { call } = await fixture(t, loopbackOrigin, true, account, { tailnetOrigin, tailnetLogin });
+	const writing = { ...serveHeaders, origin: tailnetOrigin };
+	assert.equal((await call("/api/agent/login", writing, "POST", "{}")).status, 404);
+	assert.equal((await call("/api/settings/appearance", writing, "PUT", '{}')).status, 404);
+	assert.equal((await call("/api/settings/prompts", serveHeaders)).status, 404);
+	assert.equal((await call("/api/agent/health", writing, "POST", '{"op":"login"}')).status, 400);
+	assert.deepEqual(requests, []);
+	assert.deepEqual(JSON.parse((await call("/api/agent/health", serveHeaders)).body), { isolatedTutor: "enabled" });
+	assert.deepEqual(JSON.parse((await call("/api/agent/health", writing, "POST", "{}")).body), { isolatedTutor: "enabled" });
+	assert.deepEqual(requests, ["/status", "/status"]);
+	const navigation = { ...serveHeaders, "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
+	assert.equal((await call("/", navigation)).body, "/");
+	assert.equal((await call("/space", navigation)).body, "/space");
+	assert.equal((await call("/api/spaces", navigation)).status, 403);
+	assert.equal((await call("/space", { ...navigation, "sec-fetch-dest": "iframe" })).status, 403);
+	assert.equal((await call("/space", { ...navigation, origin: tailnetOrigin })).status, 403);
 });
 
 test("local Teacher reports an unavailable account service", socketTest, async t => {

@@ -29,6 +29,12 @@ Study SHALL start signed out with provider access disabled. Its services SHALL r
 - **WHEN** the default package starts on that host
 - **THEN** Study and tutor SHALL receive neither the browser session nor the keys, and the signed-out broker SHALL refuse inference
 
+#### Scenario: The owner enables access from their Tailscale devices
+
+- **WHEN** the owner configures an HTTPS Tailscale address for local Study
+- **THEN** the Study port SHALL stay bound to host loopback, and remote requests SHALL use the configured HTTPS origin and the owner's identity verified by Tailscale Serve
+- **AND** remote Study SHALL use the existing tutor access, while account sign-in and local settings writes SHALL stay available only on the laptop
+
 ### Requirement: Enforce permissions independently of content
 
 The release SHALL review the data accessible to each role and the destination, purpose and data categories of each outbound flow. Application permissions SHALL govern file access, tool calls and outbound requests when course files, generated text or external content contain instructions. Lesson file tools SHALL open only files within the approved working folder, its attachments and the lesson's space. The isolated tutor SHALL obtain course data through those application tools.

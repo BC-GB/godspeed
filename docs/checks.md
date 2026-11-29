@@ -55,7 +55,7 @@ The hooks are the files in `.githooks`. `npm install` points git at them for eve
 | A small grey label (`text-sm` or `text-xs` in a quiet ink) | `tests/repo/small-labels.test.ts` | `tests/repo/exceptions/small-labels.json` |
 | A broken screen layout | `npm run layout` (not part of `check`) | `scripts/layout-screens.mjs` |
 | A fresh fork checkout that cannot build and start isolated Study | The Isolated Study from a clean clone job in `.github/workflows/ci.yml` | `deploy/isolated/Godspeed.ps1` |
-| Local Study access accepts a shared origin or proxy headers | `tests/repo/isolated-gateway.test.ts` | `deploy/isolated/browser/gateway.mjs` |
+| Local Study access accepts a shared origin or proxy headers, or Tailscale Study access accepts a different owner or reaches local-only controls | `tests/repo/isolated-gateway.test.ts` | `deploy/isolated/browser/gateway.mjs` |
 | Local Study cannot load or save learner settings, or those routes accept requests from other origins | `tests/repo/isolated-gateway.test.ts` | `deploy/isolated/browser/gateway.mjs` |
 | Local Teacher exposes more than account state and sign-in or accepts those requests from a shared origin | `tests/repo/isolated-gateway.test.ts` | `deploy/isolated/teacher-account.mjs`, `deploy/isolated/browser/gateway.mjs` |
 | The local tutor's readiness does not reach the Teacher panel | `tests/frontend/render-agent-card.test.tsx` | `src/frontend/components/agent-setup/agent-setup-context.tsx` |
