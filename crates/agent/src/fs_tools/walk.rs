@@ -217,12 +217,12 @@ mod tests {
 	}
 
 	#[test]
-	fn unicode_names_and_unreadable_folders() {
+	fn unicode_names_and_missing_folders() {
 		let dir = TempDir::new("walk-unicode");
 		dir.put("日本語/ファイル.txt", "");
 		dir.put("emoji \u{1f393}.txt", "");
 		let (seen, _) = collect(dir.path(), &Abort::new());
 		assert_eq!(seen, ["emoji \u{1f393}.txt", "日本語/ファイル.txt"]);
-		assert!(collect(&dir.path().join("missing"), &Abort::new()).0.is_empty());
+		assert_eq!(ConfinedDir::open(&dir.path().join("missing")).err().map(|err| err.kind()), Some(std::io::ErrorKind::NotFound));
 	}
 }

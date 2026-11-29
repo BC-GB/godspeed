@@ -60,6 +60,8 @@ impl FileAccess {
 		ConfinedDir::open(root).and_then(|dir| dir.open_file(relative)).map_err(|e| {
 			if self.directory(path).is_ok() {
 				"EISDIR: illegal operation on a directory, read".to_owned()
+			} else if path.symlink_metadata().is_ok_and(|meta| meta.file_type().is_symlink()) && matches!(path.try_exists(), Ok(false)) {
+				fsx::node_error_message(&std::io::ErrorKind::NotFound.into(), op, path)
 			} else {
 				fsx::node_error_message(&e, op, path)
 			}
