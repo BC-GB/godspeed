@@ -1,6 +1,6 @@
 services:
   egress:
-    image: sha256:106a3885ef9b110495f140d93b1c3656c18d9ce6e45e53de9107965cb7045c54
+    image: sha256:05f84b34571d01a8a85fdf6fd944b382b612064661b72dcf3da4e1c591c5ff88
     command: [node, egress.mjs]
     network_mode: service:egress-net
     depends_on:
@@ -23,7 +23,7 @@ services:
       timeout: 2s
       retries: 20
   egress-net:
-    image: sha256:43ff7ebad76be883e572d8b6653951ef0525652c335e8ea547f9233dde44e022
+    image: sha256:5d18f8aacf40e5efe0322bb067f99148f5e3acdc7c2c201b549da791c5845d4c
     user: "0:0"
     read_only: true
     cap_drop: [ALL]

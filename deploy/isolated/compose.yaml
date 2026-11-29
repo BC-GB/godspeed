@@ -9,7 +9,7 @@ x-restricted: &restricted
 
 x-firewall: &firewall
   <<: *restricted
-  image: sha256:327cb1b2315b79bced13bf2d9b3aeea28500574bdb26e617ae31c6676297d076
+  image: sha256:8a01f5677802c9396fa5284a71bc0ff98cb52eb38c82963906c54e8e59234183
   user: "0:0"
   cap_add: [NET_ADMIN, SETPCAP]
   mem_limit: 64m
@@ -19,13 +19,12 @@ services:
   prepare:
     <<: *restricted
     profiles: [prepare]
-    image: &view sha256:1ad0d7e0c89af0eaa48b31d33d0284de85d966bf8bdf6225917caed92cb1da13
+    image: &view sha256:fa4005549da683511c553c5d1e0dfe453b5ad7f8343985eeb6c7f00b20e0110a
     user: "0:0"
     network_mode: none
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
     entrypoint: [node, /setup/prepare.mjs]
     volumes:
-      - ./prepare.mjs:/setup/prepare.mjs:ro
       - course:/data
       - browser:/browser
       - session:/session
@@ -37,14 +36,13 @@ services:
       - tunnel:/egress
   study:
     <<: *restricted
-    image: sha256:131a636e42930725b494e0c9bcb15bf6638c7821b72b48096016dee3db9fd8ab
+    image: sha256:2ee4ee1d951b871698470f2ad51b7fb37d6ad280f53e9967534863ad1c0182d6
     network_mode: none
     init: true
     pids_limit: 96
     mem_limit: 768m
     tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=128m"]
     volumes:
-      - ./browser/study.mjs:/opt/godspeed/study.mjs:ro
       - course:/data
       - browser:/browser
       - session:/session:ro
@@ -67,8 +65,6 @@ services:
       study: {condition: service_healthy}
       view-net: {condition: service_healthy}
     volumes:
-      - ./browser/gateway.mjs:/opt/gateway/gateway.mjs:ro
-      - ./browser/view.mjs:/opt/gateway/view.mjs:ro
       - browser:/browser:ro
     healthcheck:
       test: [CMD, node, -e, "const host=new URL(process.env.GODSPEED_PUBLIC_ORIGIN).host; require('node:http').get({host:'127.0.0.1',port:8080,path:'/unlock',headers:{Host:host}},r=>process.exit(r.statusCode===200?0:1))"]
@@ -77,7 +73,7 @@ services:
       retries: 8
   broker:
     <<: *restricted
-    image: &broker sha256:106a3885ef9b110495f140d93b1c3656c18d9ce6e45e53de9107965cb7045c54
+    image: &broker sha256:05f84b34571d01a8a85fdf6fd944b382b612064661b72dcf3da4e1c591c5ff88
     network_mode: none
     init: true
     command: [node, server.mjs]
@@ -101,7 +97,7 @@ services:
   tutor:
     <<: *restricted
     profiles: [tutor]
-    image: sha256:8af5de641df407936348805176d46b7bc5a1f935d7683b457f7ecf38db091cdd
+    image: sha256:06cef88c9ca17d4e9a5ef3329111d398cfb775ed82a5f1ec0910c7a44a8fb240
     network_mode: none
     init: true
     restart: "on-failure:5"
@@ -116,9 +112,6 @@ services:
     environment:
       GODSPEED_TEACHER_MODEL: "${GODSPEED_TEACHER_MODEL:-}"
     volumes:
-      - ./tutor/entry.mjs:/worker/entry.mjs:ro
-      - ./tutor/worker.mjs:/worker/worker.mjs:ro
-      - ./tutor/session-peer.mjs:/worker/session-peer.mjs:ro
       - session:/session
       - request:/broker:ro
   admission:
@@ -129,7 +122,6 @@ services:
     entrypoint: [node, /setup/admission.mjs]
     command: [status]
     volumes:
-      - ./admission.mjs:/setup/admission.mjs:ro
       - control:/control:ro
       - policy:/policy
   account-net:
@@ -146,7 +138,6 @@ services:
     tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=4m"]
     environment: {LH_VIEW_HOST: "127.0.0.1:3229"}
     volumes:
-      - ./account.mjs:/setup/account.mjs:ro
       - control:/control:ro
     depends_on:
       account-net: {condition: service_healthy}
