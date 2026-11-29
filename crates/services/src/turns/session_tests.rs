@@ -248,7 +248,8 @@ async fn a_message_sent_during_the_turn_goes_to_claude_code_as_the_next_turn() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_sent_during_the_turn_goes_to_codex_in_the_same_turn() {
 	let pause = FakePause::default();
-	let fx = lesson_on("session-steer-codex", None, vec![vec![FakeStep::Pause(pause.clone()), text("after")]], FakeAgent::codex_runtime);
+	// Completing an app tool confirms that the client has received the native turn ID.
+	let fx = lesson_on("session-steer-codex", None, vec![vec![tool("ls", json!({})), FakeStep::Pause(pause.clone()), text("after")]], FakeAgent::codex_runtime);
 	fx.say("Look at my folder").await;
 	clock::within(5_000, pause.reached()).await.expect("the fake turn paused");
 	assert!(steer_live_chat(&fx.app, &fx.chat_id, new_user_steer("also this", "steer_1")));
