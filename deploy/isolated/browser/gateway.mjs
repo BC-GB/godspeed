@@ -7,17 +7,17 @@ const SESSION_SECONDS = 8 * 60 * 60;
 const MAX_ACTIVE_REQUESTS = 32;
 const MAX_CONNECTIONS = 64;
 const MAX_UPLOAD = 64 * 1024 * 1024;
-const statusFields = ["agentConnected", "agentTeaching", "agentName", "helperHere", "helperCovering", "pendingWork", "pendingTurns", "helperWork", "claimedLessons", "terminals", "outsideHere"];
 const responseHeaders = ["content-type", "content-disposition", "content-encoding", "content-range", "accept-ranges", "etag", "last-modified"];
 const requestHeaders = ["accept", "content-type", "content-length", "range", "if-none-match", "if-modified-since", "last-event-id"];
 const readApi = [
-	/^\/api\/(boot|chats|deadlines|events|graph|jobs|mcp-access|progress|reading|settings|spaces|vault)$/,
+	/^\/api\/(activity|boot|chats|deadlines|events|graph|jobs|progress|reading|settings|spaces|vault)$/,
 	/^\/api\/chats\/[\w-]+(?:\/(documents|markdown|problems|stream|vault-notes))?$/,
 	/^\/api\/(cited|deadline|deadlines|spaces)\/[\w-]+$/,
 	/^\/api\/cited\/[\w-]+\/page\/\d+$/,
 	/^\/api\/spaces\/[\w-]+\/deadlines(?:\/[\w-]+\/about)?$/,
 	/^\/api\/spaces\/[\w-]+\/vault-notes$/,
 ];
+const deadlineUpdate = /^\/api\/spaces\/[\w-]+\/deadlines\/[\w-]+$/;
 const postApi = [
 	/^\/api\/(chat|chats|spaces)$/,
 	/^\/api\/activity\/abort$/,
@@ -27,7 +27,7 @@ const postApi = [
 
 function permitted(method, path) {
 	if (method === "POST") return postApi.some((rule) => rule.test(path));
-	if (method === "PUT") return /^\/api\/spaces\/[\w-]+\/files\/[\w-]+$/.test(path);
+	if (method === "PUT") return deadlineUpdate.test(path) || /^\/api\/spaces\/[\w-]+\/files\/[\w-]+$/.test(path);
 	if (method !== "GET" && method !== "HEAD") return false;
 	return path.startsWith("/api") ? readApi.some((rule) => rule.test(path)) : !path.startsWith("/plugin-");
 }
@@ -134,31 +134,31 @@ export function gateway({ publicOrigin, keyFile, socketPath, now = Date.now }) {
 		res.once("close", finished);
 		const headers = Object.fromEntries(requestHeaders.filter((name) => req.headers[name] !== undefined).map((name) => [name, req.headers[name]]));
 		headers.host = "127.0.0.1:3000";
-		let abortBody;
-		if (path === "/api/activity/abort" && req.method === "POST") {
+		let checkedBody;
+		const abort = path === "/api/activity/abort" && req.method === "POST";
+		const toggle = deadlineUpdate.test(path) && req.method === "PUT";
+		if (abort || toggle) {
 			if (size > 1024 || !req.headers["content-type"]?.startsWith("application/json")) return reply(400);
 			try {
 				const value = JSON.parse(await readSmall(req, 1024));
-				if (value?.kind !== "turn" || typeof value.id !== "string" || !/^chat_[A-Za-z0-9_-]+$/.test(value.id)) return reply(403);
-				abortBody = JSON.stringify({ kind: "turn", id: value.id });
+				if (abort) {
+					const { id, kind } = value;
+					if (!["turn", "job", "extraction"].includes(kind) || typeof id !== "string" || !/^[A-Za-z0-9:_-]+$/.test(id)) return reply(403);
+					if (kind === "turn" && !id.startsWith("chat_")) return reply(403);
+					checkedBody = JSON.stringify({ kind, id });
+				} else {
+					if (typeof value?.done !== "boolean" || Object.keys(value).length !== 1) return reply(403);
+					checkedBody = JSON.stringify({ done: value.done });
+				}
 				headers["content-type"] = "application/json";
-				headers["content-length"] = Buffer.byteLength(abortBody);
+				headers["content-length"] = Buffer.byteLength(checkedBody);
 			} catch { return reply(400); }
 		}
 		if (!current() || res.destroyed) return close(entry);
-		const upstream = request({ socketPath, path: target, method: req.method, headers }, async (response) => {
+		const upstream = request({ socketPath, path: target, method: req.method, headers }, (response) => {
 			entry.response = response;
 			if (!current() || res.destroyed) return close(entry);
-			if (path === "/api/mcp-access" && req.method === "GET") {
-				try {
-					const raw = JSON.parse(await readSmall(response, 64 * 1024));
-					if (!current() || res.destroyed) return close(entry);
-					const safe = Object.fromEntries(statusFields.filter((name) => Object.hasOwn(raw, name)).map((name) => [name, raw[name]]));
-					res.writeHead(response.statusCode, { "Content-Type": "application/json" });
-					return res.end(JSON.stringify(safe));
-				} catch { return reply(502); }
-			}
-			if (!current() || res.destroyed) return close(entry);
+
 			for (const name of responseHeaders) {
 				if (response.headers[name] !== undefined) res.setHeader(name, response.headers[name]);
 			}
@@ -177,8 +177,8 @@ export function gateway({ publicOrigin, keyFile, socketPath, now = Date.now }) {
 		});
 		res.on("close", () => upstream.destroy());
 		req.on("aborted", () => upstream.destroy());
-		if (abortBody === undefined) req.pipe(upstream);
-		else upstream.end(abortBody);
+		if (checkedBody === undefined) req.pipe(upstream);
+		else upstream.end(checkedBody);
 	});
 	server.maxConnections = MAX_CONNECTIONS;
 	server.on("close", () => clearTimeout(rotation));

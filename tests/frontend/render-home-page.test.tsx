@@ -115,18 +115,20 @@ describe("Ticking a deadline done", () => {
 	let seen!: { open: string[]; done: string[] };
 	let tick!: () => void;
 	let untick!: () => void;
+	let reload!: () => Promise<void>;
 
-	async function mountProvider() {
+	async function mountProvider(readLists: () => Response | Promise<Response> = () => Response.json({ deadlines: [OPEN[1]], doneToday: [DONE] })) {
 		globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 			if (init?.method === "PUT") {
 				writes.push({ url: String(input), body: JSON.parse(String(init.body)) });
 				return saveFails ? Response.json({ error: "boom" }, { status: 500 }) : Response.json({ ok: true });
 			}
 			reads++;
-			return Response.json({ deadlines: [OPEN[1]], doneToday: [DONE] });
+			return readLists();
 		}) as typeof fetch;
 		function Harness() {
-			const { deadlines, doneToday, markDone, undo } = useOpenDeadlines();
+			const { deadlines, doneToday, markDone, undo, reload: load } = useOpenDeadlines();
+			reload = load;
 			seen = { open: (deadlines ?? []).map((x) => x.id), done: doneToday.map((x) => x.id) };
 			tick = () => markDone(deadlines![0]!);
 			untick = () => undo(doneToday[0]!);
@@ -289,6 +291,23 @@ describe("Ticking a deadline done", () => {
 		]);
 		assert.equal(reads, 3);
 		assert.ok(notice() === null);
+	});
+
+	it("Undo saves after the write even while its list reload is pending", async () => {
+		let finishRead!: (response: Response) => void;
+		await mountProvider(() => {
+			if (reads === 1) return Response.json({ deadlines: [OPEN[0]], doneToday: [] });
+			if (reads === 2) return new Promise<Response>((resolve) => (finishRead = resolve));
+			return Response.json({ deadlines: [], doneToday: [DONE] });
+		});
+		tick();
+		await settle();
+		await act(async () => reload());
+		assert.deepEqual(seen.done, [DONE.id]);
+		untick();
+		await settle();
+		assert.deepEqual(writes.map((write) => write.body), [{ done: true }, { done: false }]);
+		await act(async () => finishRead(Response.json({ deadlines: [], doneToday: [DONE] })));
 	});
 
 	it("a save that fails says so", async () => {

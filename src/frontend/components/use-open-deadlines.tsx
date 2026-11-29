@@ -108,22 +108,23 @@ export function OpenDeadlinesProvider({ children }: { children: React.ReactNode 
 		async (d: DeadlineRef, done: boolean, failed: string) => {
 			if (saving.current.has(d.id)) return;
 			saving.current.add(d.id);
+			setNotice(null);
+			unname(d.id);
+			const tick = { sounded: false, over: null as ReturnType<typeof setTimeout> | null };
+			if (done) ticked.current.set(d.id, tick);
+			let error: WriteResult;
 			try {
-				setNotice(null);
-				unname(d.id);
-				const tick = { sounded: false, over: null as ReturnType<typeof setTimeout> | null };
-				if (done) ticked.current.set(d.id, tick);
-				const { error } = await send(`/api/spaces/${encodeURIComponent(d.spaceId)}/deadlines/${encodeURIComponent(d.id)}`, jsonInit("PUT", { done }));
-				if (error) {
-					setNotice(failed);
-					unname(d.id);
-					return;
-				}
-				await load();
-				if (done) tick.over = setTimeout(() => unname(d.id), MOMENT_MS);
+				({ error } = await send(`/api/spaces/${encodeURIComponent(d.spaceId)}/deadlines/${encodeURIComponent(d.id)}`, jsonInit("PUT", { done })));
 			} finally {
 				saving.current.delete(d.id);
 			}
+			if (error) {
+				setNotice(failed);
+				unname(d.id);
+				return;
+			}
+			await load();
+			if (ticked.current.get(d.id) === tick) tick.over = setTimeout(() => unname(d.id), MOMENT_MS);
 		},
 		[load, unname],
 	);

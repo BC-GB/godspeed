@@ -1,7 +1,6 @@
 //! The pages behind the lesson's "agent at work" view: the file the teacher is reading, as text or
-//! as rendered PDF pages. Only plain files under the learner's home are served (the same anchor
-//! the read tool resolves against), never anything inside a dot folder or another place the
-//! file tools refuse.
+//! as rendered PDF pages. Serve files under the learner's home and registered course copies.
+//! Hidden files and paths the file tools refuse are excluded.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -15,6 +14,7 @@ use gs_json::{Json, json};
 use gs_pdf::PageCrop;
 
 use crate::App;
+use crate::spaces::space_card::readable_path;
 
 pub(crate) const TEXT_MAX_BYTES: u64 = 2 * 1024 * 1024;
 const PAGE_DPI: f64 = 100.0;
@@ -131,16 +131,39 @@ fn is_hidden_or_outside(home: &Path, absolute: &Path) -> bool {
 	}
 }
 
+fn registered_course_root(app: &App, requested: &Path) -> Option<PathBuf> {
+	let spaces = resolve(&app.paths.spaces);
+	let id = requested.strip_prefix(spaces).ok()?.iter().next()?.to_str()?;
+	let space = app.stores.spaces.get_space(id)?;
+	let root = resolve(&app.stores.spaces.files_dir(id).ok()?);
+	if is_hidden_or_outside(&root, requested) {
+		return None;
+	}
+	let registered = space["files"].items().iter().any(|file| {
+		file["origin"].as_str() == Some("copied")
+			&& readable_path(app, &space, file).is_some_and(|path| Path::new(&path) == requested)
+	});
+	registered.then_some(root)
+}
+
 async fn servable(app: &App, raw_path: &str) -> Result<Servable, ReadingError> {
 	const REFUSED: ReadingError = ReadingError::Refused(403, "Not a file the teacher can show");
 	let requested = resolve(&resolve_source_path(Some(raw_path)));
 	let home = resolve(&app.paths.home);
-	if is_hidden_or_outside(&home, &requested) || Protected::new(&home, &app.paths.data).refuse(raw_path, &requested).is_err() {
+	let data = resolve(&app.paths.data);
+	if Protected::new(&home, &data).refuse(raw_path, &requested).is_err() {
 		return Err(REFUSED);
 	}
-	let canonical_home = tokio::fs::canonicalize(&home).await.map(fsx::without_long_prefix).map_err(|_| REFUSED)?;
+	let canonical_root = if is_hidden_or_outside(&home, &requested) {
+		let root = registered_course_root(app, &requested).ok_or(REFUSED)?;
+		let relative = root.strip_prefix(&data).map_err(|_| REFUSED)?;
+		let canonical_data = tokio::fs::canonicalize(&data).await.map(fsx::without_long_prefix).map_err(|_| REFUSED)?;
+		canonical_data.join(relative)
+	} else {
+		tokio::fs::canonicalize(&home).await.map(fsx::without_long_prefix).map_err(|_| REFUSED)?
+	};
 	let absolute = tokio::fs::canonicalize(&requested).await.map(fsx::without_long_prefix).map_err(|_| ReadingError::Refused(404, "No such file"))?;
-	if is_hidden_or_outside(&canonical_home, &absolute) {
+	if is_hidden_or_outside(&canonical_root, &absolute) {
 		return Err(REFUSED);
 	}
 	let meta = tokio::fs::metadata(&absolute).await.ok().filter(std::fs::Metadata::is_file).ok_or(ReadingError::Refused(404, "No such file"))?;
@@ -324,6 +347,20 @@ mod tests {
 		assert_eq!(refused(home.join("Library/Cookies/a.txt")).await, Err(ReadingError::Refused(403, "Not a file the teacher can show")));
 		assert_eq!(refused(root.join("data/settings.json")).await, Err(ReadingError::Refused(403, "Not a file the teacher can show")));
 		assert_eq!(reading_pdf_page(&app, &home.join("notes/a.txt").to_string_lossy(), 1).await, Err(ReadingError::Refused(415, "Not a PDF")));
+	}
+
+	#[tokio::test]
+	async fn the_desk_shows_a_registered_course_copy_outside_home() {
+		let root = scratch_dir("reading-course");
+		let app = test_app(&root);
+		let space = app.stores.spaces.create_space(&json!({ "name": "Course" })).unwrap();
+		let id = space["id"].as_str().unwrap();
+		let path = app.stores.spaces.files_dir(id).unwrap().join("reading.txt");
+		crate::app::disk::write_file_atomic(&path, "Course reading").unwrap();
+		app.stores.spaces.save_files(id, vec![json!({ "id": "f_123456789abc", "name": "reading.txt", "path": "reading.txt", "origin": "copied" })], &[]).unwrap();
+
+		let shown = reading_document(&app, &path.to_string_lossy()).await.unwrap();
+		assert_eq!(shown, json!({ "kind": "text", "text": "Course reading" }));
 	}
 
 	#[tokio::test]
