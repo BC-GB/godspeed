@@ -4,6 +4,8 @@ import { renameSync, rmSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 const SESSION_SECONDS = 8 * 60 * 60;
+const MAX_ACTIVE_REQUESTS = 32;
+const MAX_CONNECTIONS = 64;
 const MAX_UPLOAD = 64 * 1024 * 1024;
 const statusFields = ["agentConnected", "agentTeaching", "agentName", "helperHere", "helperCovering", "pendingWork", "pendingTurns", "helperWork", "claimedLessons", "terminals", "outsideHere"];
 const responseHeaders = ["content-type", "content-disposition", "content-encoding", "content-range", "accept-ranges", "etag", "last-modified"];
@@ -55,6 +57,7 @@ export function gateway({ publicOrigin, keyFile, socketPath, now = Date.now }) {
 	let expiresAt;
 	let generation = 0;
 	let rotation;
+	let activeBytes = 0;
 	const active = new Set();
 	function close(entry) {
 		entry.upstream?.destroy();
@@ -118,11 +121,15 @@ export function gateway({ publicOrigin, keyFile, socketPath, now = Date.now }) {
 			res.setHeader("WWW-Authenticate", 'Basic realm="Godspeed Study"');
 			return reply(401, "Use the private Godspeed Study access key.");
 		}
+		if (active.size >= MAX_ACTIVE_REQUESTS || size > MAX_UPLOAD - activeBytes) return reply(503, "Study is busy. Try again.");
 		const session = generation;
 		const current = () => session === generation && now() < expiresAt;
 		const entry = { req, res, upstream: undefined, response: undefined };
 		active.add(entry);
-		const finished = () => active.delete(entry);
+		activeBytes += size;
+		const finished = () => {
+			if (active.delete(entry)) activeBytes -= size;
+		};
 		res.once("finish", finished);
 		res.once("close", finished);
 		const headers = Object.fromEntries(requestHeaders.filter((name) => req.headers[name] !== undefined).map((name) => [name, req.headers[name]]));
@@ -173,6 +180,7 @@ export function gateway({ publicOrigin, keyFile, socketPath, now = Date.now }) {
 		if (abortBody === undefined) req.pipe(upstream);
 		else upstream.end(abortBody);
 	});
+	server.maxConnections = MAX_CONNECTIONS;
 	server.on("close", () => clearTimeout(rotation));
 	return server;
 }

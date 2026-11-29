@@ -75,8 +75,9 @@ switch ($Action) {
 }
 
 $services = @('view','broker')
-if ($Model) { $services += @('tutor') }
-if ($AccountSetup) { $services += @('account') }
+$disabled = @()
+if ($Model) { $services += @('tutor') } else { $disabled += @('tutor') }
+if ($AccountSetup) { $services += @('account') } else { $disabled += @('account','account-net') }
 $names = @('GODSPEED_TEACHER_MODEL','LH_AUTH_IPV4','LH_API_IPV4','COMPOSE_DISABLE_ENV_FILE')
 $previous = @{}
 foreach ($name in $names) { $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
@@ -99,8 +100,9 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Could not check the provider relay status.' }
         if ($running) { throw 'Stop Godspeed before opening it with provider access disabled.' }
     }
-    Invoke-Compose run --rm --no-deps prepare
-    Invoke-Compose up --detach --wait --wait-timeout 55 --no-build @services
+    if ($disabled.Count) { Invoke-Compose stop @disabled }
+    Invoke-Compose run --rm --no-deps --remove-orphans prepare
+    Invoke-Compose up --detach --wait --wait-timeout 55 --no-build --remove-orphans @services
     Write-Output 'Open Godspeed at http://godspeed.localhost:3228/unlock. Unlock as user godspeed with the private key from -Action StudyKey.'
     if ($AccountSetup) { Write-Output 'Use -Action OpenAccount to open the separate account window and -Action AccountKey for its private access key.' }
 } finally {
