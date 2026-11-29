@@ -6,17 +6,18 @@ use std::sync::Arc;
 
 use gs_base::tasks::detach;
 use gs_base::fsx;
-use gs_core::contracts::space::{DOCUMENT_EXTENSIONS, FILE_NOT_FOUND, extension_of, is_recording_file, is_transcript_file};
+use gs_core::contracts::space::{DOCUMENT_EXTENSIONS, extension_of, is_recording_file, is_transcript_file};
 use gs_core::spaces::file_state::{FileKind, FileStatus};
 use gs_core::spaces::lecture_transcript::transcript_for;
 use gs_core::spaces::tex_source::tex_output_for;
 use gs_files::fingerprint::fingerprint_file;
-use gs_files::text::file_to_text;
+use gs_files::text::{file_to_text, limit_extracted_text};
 use gs_agent::extraction::extraction::NotesImportInput;
 use gs_json::Json;
 use gs_transcribe::run::{TranscribeError, transcribe_recording};
 
 use super::indexing::index_for_search;
+use crate::spaces::file_source::{FileSource, SourceStamp};
 use crate::spaces::space_card::{space_file_path, transcript_path_of};
 use crate::spaces::files::{drop_from_search, drop_source_facts, file_in, patch_file, source_id_for};
 use crate::spaces::folder::stat_sig;
@@ -122,32 +123,51 @@ async fn process_file(app: Arc<App>, space_id: String, file_id: String) {
 		take_facts_from(app, &record, &file, None);
 		return;
 	}
-	let Some(abs) = space_file_path(app, &record, &file).filter(|p| Path::new(p).exists()) else {
-		// Forget the signature so the folder scan picks the file up again once it is back (drive re-plugged).
-		patch_file(app, space_id, file_id, &[("status", Some(FileStatus::Failed.into())), ("error", Some(FILE_NOT_FOUND.into())), ("statSig", None)]);
-		return;
-	};
 	// Saved on failure too, so the folder scan stops re-queuing an unreadable file until it changes.
-	let mut stat: Option<String> = None;
-	if let Err(err) = read_and_import(app, space_id, &file, Path::new(&abs), &mut stat).await {
+	let mut stat = file["statSig"].as_str().map(str::to_owned);
+	let read = match FileSource::open(app, &record, &file).await {
+		Ok(source) => read_and_import(app, space_id, &file, &source, &mut stat).await,
+		Err(err) => {
+			stat = match err.stamp {
+				SourceStamp::Observed(sig) => Some(sig),
+				SourceStamp::Missing => None,
+				SourceStamp::Unknown if file["origin"].as_str() == Some("linked") => {
+					let seen = app.spaces.seen_files.lock();
+					seen.get(space_id).and_then(|files| files.get(file["path"].str_or_empty())).and_then(|file| file.sig.clone()).or(stat)
+				}
+				SourceStamp::Unknown => stat,
+			};
+			Err(err.message)
+		}
+	};
+	if let Err(err) = read {
 		// An unreadable file (or a failed graph write) shows as failed with a Retry, not stuck in progress.
 		if !still_there(app, space_id, file_id) {
 			return;
 		}
-		let mut patch = vec![("status", Some(FileStatus::Failed.into())), ("error", Some(Json::from(err)))];
-		if let Some(sig) = stat {
-			patch.push(("statSig", Some(Json::from(sig))));
-		}
+		let patch = [("status", Some(FileStatus::Failed.into())), ("error", Some(Json::from(err))), ("statSig", stat.map(Json::from))];
 		patch_file(app, space_id, file_id, &patch);
 	}
 }
 
 /// `process_file` past the checks; Err is what the TS's outer catch saw.
-async fn read_and_import(app: &Arc<App>, space_id: &str, file: &Json, abs: &Path, stat: &mut Option<String>) -> Result<(), String> {
+async fn read_and_import(app: &Arc<App>, space_id: &str, file: &Json, source: &FileSource, stat: &mut Option<String>) -> Result<(), String> {
 	let file_id = file["id"].str_or_empty();
-	let sig = stat_sig(abs).map_err(|err| fsx::node_error_message(&err, "stat", abs))?;
+	let abs = source.path();
+	let sig = match source {
+		FileSource::Copied(_) => stat_sig(abs).map_err(|err| {
+			if err.kind() == std::io::ErrorKind::NotFound {
+				*stat = None;
+			}
+			fsx::node_error_message(&err, "stat", abs)
+		})?,
+		FileSource::Linked(snapshot) => snapshot.stat_sig.clone(),
+	};
 	*stat = Some(sig.clone());
-	let fp = fingerprint_file(abs).await?;
+	let fp = match source {
+		FileSource::Copied(_) => fingerprint_file(abs).await?,
+		FileSource::Linked(snapshot) => snapshot.fingerprint().to_owned(),
+	};
 	let sig = Some(Json::from(sig));
 	let fp_json = Some(Json::from(fp.as_str()));
 
@@ -291,6 +311,7 @@ pub(super) async fn file_text(app: &Arc<App>, space_id: &str, file: &Json, abs: 
 	} else {
 		read().await?
 	};
+	let text = limit_extracted_text(text).map_err(TextError::Failed)?;
 	// Removed, or its space deleted, during the read: saving would bring its folder back.
 	if still_there(app, space_id, file_id) {
 		write_cached_text(app, space_id, file_id, fp, &text);
@@ -384,7 +405,7 @@ mod tests {
 		let written = id(write_agent_file(&app, &space_id, "Study guide.md", b"Mitosis has four phases.", FileKind::Study).unwrap().0);
 		let reading = root.join("Reading.md");
 		fsx::write_text_atomic(&reading, "Meiosis halves the chromosomes.").unwrap();
-		let from_path = id(add_file_from_path(&app, &space_id, reading.to_str().unwrap(), FileKind::Study).unwrap());
+		let from_path = id(add_file_from_path(&app, &gs_agent::fs_tools::access::FileAccess::new([root.to_path_buf()]), &space_id, reading.to_str().unwrap(), FileKind::Study).unwrap());
 		let transcript = id(add_copied_file(&app, &space_id, "Lecture 1.vtt", b"WEBVTT\n\n00:00.000 --> 00:02.000\nCells divide.\n").unwrap());
 
 		let file = |file_id: &str| file_in(&app.stores.spaces.get_space(&space_id).unwrap(), file_id).unwrap().clone();

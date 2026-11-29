@@ -463,26 +463,42 @@ async fn the_first_session_sets_up_the_godspeed_folder() {
 	assert_eq!(fx.replies(), ["Let's set one up."]);
 }
 
-/// A PDF the learner attaches is saved in the chat's own folder, which the agent reads without
-/// asking: Claude Code takes it as an added folder, and Codex's sandbox reads every folder. A
-/// space file made from it keeps the name the learner gave it.
+/// The fallback reaches the provider when the PDF has no readable text. Its chip and a space
+/// file made from it keep the learner's name and saved file reference.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_attached_pdf_is_read_without_asking_and_keeps_its_name_in_a_space() {
+async fn an_unreadable_talk_pdf_keeps_its_attachment_name_and_import_reference() {
 	let fx = lesson("session-attached-pdf", Some("talk"), vec![vec![text("A space from your notes, then.")]]);
 	let pdf = ChatAttachment { name: "graph notes.pdf".to_owned(), mime_type: "application/pdf".to_owned(), data: base64::encode(b"%PDF-1.4 notes") };
 	let sent = handle_chat_input(&fx.app, &fx.chat_id, TurnInput::Chat(ChatInput::Text { text: "Make a space from this".to_owned(), attachments: Some(vec![pdf]), about: None })).await;
 	assert!(sent.ok(), "{}", sent.text());
 	fx.settled().await;
 	let parts: Vec<Json> = fx.messages().iter().flat_map(|m| m["content"].items().to_vec()).collect();
-	let (_, path) = parts.iter().find_map(|part| pdf_note_of(part["text"].as_str()?)).expect("the PDF's note");
-	assert!(parts.iter().any(|part| part["text"].str_or_empty().ends_with("\nRead it when you need its content.")), "the panel's chat has no pdf tool");
-	let read_dirs = fx.sent("open")[0]["readDirs"].clone();
-	assert_eq!(read_dirs.items().len(), 1);
-	assert!(std::path::Path::new(&path).starts_with(read_dirs[0].str_or_empty()), "{path} is in a folder the agent reads without asking");
+	let (name, path) = parts.iter().find_map(|part| pdf_note_of(part["text"].as_str()?)).expect("the PDF's note");
+	assert_eq!(name, "graph notes.pdf");
+	let prompt = &fx.sends()[0];
+	assert!(prompt.contains(&format!("[Attached PDF] graph notes.pdf\nPath for add_space_file only: {path}\nThe PDF's text could not be read.")), "{prompt}");
+	assert!(!prompt.contains("Read it when you need its content."));
 	assert!(std::path::Path::new(&path).file_name().unwrap().to_string_lossy().ends_with("-graph notes.pdf"), "stored by its content");
 	let space_id = fx.app.stores.spaces.create_space(&json!({ "name": "Graphs" })).unwrap()["id"].str_or_empty().to_owned();
-	let file = add_file_from_path(&fx.app, &space_id, &path, FileKind::Study).unwrap();
+	let file = add_file_from_path(&fx.app, &crate::turns::lesson_file_access(&fx.app, Some(&fx.chat_id), None), &space_id, &path, FileKind::Study).unwrap();
 	assert_eq!(file["name"].as_str(), Some("graph notes.pdf"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_talk_pdf_sends_only_the_first_four_pages_to_the_provider() {
+	let Some(pdfium) = gs_pdf::test_support::pdfium_dir() else { return };
+	let root = scratch_dir("session-pdf-excerpt");
+	let app = App::new(gs_base::config::Paths::new(root.join("data"), root.join("home"), root.join("tmp"), pdfium), None);
+	let fx = lesson_in(app, root, Some("talk"), vec![vec![text("Here are the topics.")]], FakeAgent::runtime);
+	let bytes = include_bytes!("../../../pdf/tests/fixtures/lines.pdf");
+	let pdf = ChatAttachment { name: "Course notes.pdf".to_owned(), mime_type: "application/pdf".to_owned(), data: base64::encode(bytes) };
+	let sent = handle_chat_input(&fx.app, &fx.chat_id, TurnInput::Chat(ChatInput::Text { text: "What is in this PDF?".to_owned(), attachments: Some(vec![pdf]), about: None })).await;
+	assert!(sent.ok(), "{}", sent.text());
+	fx.settled().await;
+	let prompt = &fx.sends()[0];
+	assert!(prompt.contains("Text excerpt (first 4 pages, up to 8,000 characters):\n--- Page 1 ---\nPage 1 line 1 alpha beta"), "{prompt}");
+	assert!(prompt.contains("--- Page 4 ---\nNEEDLE at the very top"), "{prompt}");
+	assert!(!prompt.contains("--- Page 5 ---"), "{prompt}");
 }
 
 /// Picking Claude Code closes the Codex chats' idle sessions and lets go of Codex's runtime, so

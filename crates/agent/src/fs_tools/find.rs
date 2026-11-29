@@ -7,7 +7,8 @@ use gs_engine::turn::abort::Abort;
 use gs_engine::turn::tool::Tool;
 use gs_json::Json;
 
-use super::fs_shared::{cap_output, existing_dir, off_thread, output_limit, resolve_source_path};
+use super::access::FileAccess;
+use super::fs_shared::{cap_output, existing_dir, off_thread, output_limit};
 use super::glob::GlobMatcher;
 use super::protected::Protected;
 use crate::tools::fn_tool::FnTool;
@@ -16,12 +17,12 @@ use super::walk::walk_files;
 
 const DEFAULT_LIMIT: usize = 1000;
 
-pub fn find_tool() -> Arc<dyn Tool> {
+pub fn find_tool(access: FileAccess) -> Arc<dyn Tool> {
 	let parameters = schema::object(
 		&["pattern"],
 		vec![
 			("pattern", string_min(1, "Glob pattern to match files, e.g. '*.ts', '**/*.json', or 'src/**/*.spec.ts'")),
-			("path", string("Directory to search in (default: the learner's home directory)")),
+			("path", string("Directory to search in (default: the lesson's working folder)")),
 			("limit", integer(1, "Maximum number of results (default: 1000)")),
 		],
 	);
@@ -32,29 +33,32 @@ pub fn find_tool() -> Arc<dyn Tool> {
 			output_limit()
 		),
 		parameters,
-		|args, ctx| async move {
-			if ctx.abort.is_aborted() {
-				return Ok(Json::Str("Operation aborted".to_owned()));
+		move |args, ctx| {
+			let access = access.clone();
+			async move {
+				if ctx.abort.is_aborted() {
+					return Ok(Json::Str("Operation aborted".to_owned()));
+				}
+				let given = args["path"].str_or_empty().to_owned();
+				let pattern = args["pattern"].str_or_empty().to_owned();
+				let limit = args["limit"].as_i64().map_or(DEFAULT_LIMIT, |l| l.max(0) as usize);
+				off_thread(move || {
+					let guard = Protected::current();
+					let dir = access.path(&given, &guard)?;
+					find(&dir, &pattern, limit, &guard, &access, &ctx.abort)
+				}).await
 			}
-			let given = args["path"].str_or_empty().to_owned();
-			let dir = resolve_source_path(args["path"].as_str());
-			let pattern = args["pattern"].str_or_empty().to_owned();
-			let limit = args["limit"].as_i64().map_or(DEFAULT_LIMIT, |l| l.max(0) as usize);
-			off_thread(move || {
-				let guard = Protected::current();
-				guard.refuse(&given, &dir)?;
-				find(&dir, &pattern, limit, &guard, &ctx.abort)
-			}).await
 		},
 	).into_arc()
 }
 
-fn find(dir: &Path, pattern: &str, limit: usize, guard: &Protected, abort: &Abort) -> Result<Json, String> {
+fn find(dir: &Path, pattern: &str, limit: usize, guard: &Protected, access: &FileAccess, abort: &Abort) -> Result<Json, String> {
 	existing_dir(dir)?;
 	let matcher = GlobMatcher::new(pattern);
 	let mut matches: Vec<String> = Vec::new();
 	let mut limit_reached = false;
-	let walked = walk_files(dir, abort, guard, |_, relative| {
+	let Ok(directory) = access.directory(dir) else { return Ok(Json::Str("No files found matching pattern".to_owned())) };
+	let walked = walk_files(dir, &directory, abort, guard, |_, relative| {
 		if !matcher.matches(relative) {
 			return false;
 		}

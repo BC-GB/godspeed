@@ -33,7 +33,9 @@ use parking_lot::Mutex;
 use super::headless::HeadlessApi;
 use super::job_agent::Priority;
 use super::pi_run::{JobAgentOptions, OnActivity, SubagentRunOptions, report_activity, run_subagent};
+#[cfg(test)]
 use crate::fs_tools::fs_shared::resolve_source_path;
+#[cfg(test)]
 use crate::fs_tools::protected::Protected;
 
 const INSTRUCTIONS: &str = include_str!("../../prompts/pdf-reader.md");
@@ -196,30 +198,34 @@ impl Tool for PdfTool {
 	}
 }
 
-/// Reads the PDF at `path` (resolved like the file tools: `~` and relative mean home) for
-/// `question`. Never fails: a failure is a brief starting "PDF failed:".
-pub(crate) async fn run_pdf_reader_agent(path: &str, question: &str, pdf: &Pdf, keeper: Option<Keeper>, opts: &JobAgentOptions) -> Json {
+#[cfg(test)]
+async fn run_pdf_reader_agent(path: &str, question: &str, pdf: &Pdf, keeper: Option<Keeper>, opts: &JobAgentOptions) -> Json {
 	let pdf_path = resolve_source_path(Some(path));
-	let shown = pdf_path.to_string_lossy().into_owned();
+	if let Err(reason) = Protected::current().refuse(path, &pdf_path) {
+		return json!({ "brief": format!("PDF failed: {reason}") });
+	}
+	run_pdf_reader_at(&pdf_path, &pdf_path, question, pdf, keeper, opts).await
+}
+
+/// Reads the authorized snapshot and refers to it by the source's path in the lesson.
+pub(crate) async fn run_pdf_reader_at(original: &Path, pdf_path: &Path, question: &str, pdf: &Pdf, keeper: Option<Keeper>, opts: &JobAgentOptions) -> Json {
+	let shown = original.to_string_lossy().into_owned();
 	let keeping = keeper.is_some();
 	let (file_id, kept, keep) = keeper.map_or((None, None, None), |k| (Some(k.file_id), Some(k.pages), Some(k.keep)));
 	let reader = Arc::new(Reader {
 		pdf: pdf.clone(),
-		path: pdf_path.clone(),
+		path: pdf_path.to_owned(),
 		headless: opts.headless.clone(),
 		on_activity: opts.on_activity.clone(),
 		keep,
 		calls: AtomicUsize::new(0),
 		read: Mutex::new(Reading { kept, ..Reading::default() }),
 	});
-	// A protected place or a source that cannot open fails before the job starts.
-	if let Err(reason) = Protected::current().refuse(path, &pdf_path) {
+	if let Err(reason) = probe_readable(pdf, pdf_path).await {
+		let reason = reason.replace(&*pdf_path.to_string_lossy(), &shown);
 		return reader.result(&shown, question, &format!("PDF failed: {reason}"));
 	}
-	if let Err(reason) = probe_readable(pdf, &pdf_path).await {
-		return reader.result(&shown, question, &format!("PDF failed: {reason}"));
-	}
-	let name = pdf_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+	let name = original.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
 	let asked = if question.is_empty() { "(no question — give a structural overview)" } else { question };
 	let prompt = [&format!("PDF path: {shown}"), &format!("Question (what the teacher needs from this document): {asked}"), "", "Read the document per your doctrine, then produce your final brief in the required format."].join("\n");
 	let instructions = if keeping { format!("{INSTRUCTIONS}{KEEP_INSTRUCTIONS}") } else { INSTRUCTIONS.to_owned() };

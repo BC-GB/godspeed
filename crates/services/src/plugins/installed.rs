@@ -25,7 +25,7 @@ pub(crate) fn plugin_lock(id: &str) -> String {
 	format!("plugins/{id}")
 }
 
-/// Beside a plugin installed from godspeed's list: `{ repo, tag, path? }`. Hidden, so no install copies
+/// Beside a plugin installed from godspeed's list: `{ repo, tag, commit, path? }`. Hidden, so no install copies
 /// one in from a plugin's own files and no file route serves it.
 pub(crate) const SOURCE_FILE: &str = ".source.json";
 

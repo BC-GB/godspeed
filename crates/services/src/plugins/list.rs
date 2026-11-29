@@ -1,5 +1,5 @@
 //! godspeed's checked list of plugins (github.com/bayshores/godspeed-plugins). Each entry names a
-//! GitHub repository, one tag, and a copy of the fields of the manifest at that tag that the Add
+//! GitHub repository, a release tag, its reviewed commit, and a copy of the manifest fields that the Add
 //! sheet shows and that were reviewed. A list that doesn't read is no list, never an error.
 
 use std::path::PathBuf;
@@ -39,7 +39,7 @@ fn no_list(problem: &str) -> Json {
 	json!([])
 }
 
-/// `{ id, repo, tag, path?, name, description, lesson?, space?, network, uses }`; `path` is the one
+/// `{ id, repo, tag, commit, path?, name, description, lesson?, space?, network, uses }`; `path` is the one
 /// folder of the repo the plugin is in, when it isn't at the top.
 fn check_entry(raw: &Json) -> Result<Json, String> {
 	static OWNER: LazyLock<Re> = LazyLock::new(|| Re::new(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$", ""));
@@ -54,16 +54,23 @@ fn check_entry(raw: &Json) -> Result<Json, String> {
 		Json::Null => None,
 		path => Some(path.as_str().filter(|p| FOLDER.test(p)).ok_or("path must be one folder name of a-z, 0-9 and -")?),
 	};
+	static COMMIT: LazyLock<Re> = LazyLock::new(|| Re::new(r"^[a-f0-9]{40}$", ""));
+	let commit = match raw.get("commit") {
+		// The official Memes listing predates commit pins. Keep it on the revision reviewed here.
+		None if (repo, tag, path, raw["id"].as_str()) == ("bayshores/godspeed-plugins", "memes-v0.1.0", Some("memes"), Some("memes")) => "37217e648b732aed2924360d5e242d9edd51654e",
+		value => value.and_then(Json::as_str).filter(|c| COMMIT.test(c)).ok_or("commit must be a full lowercase Git commit ID")?,
+	};
 	let mut entry = check_listed(raw)?;
 	entry.insert("repo", repo);
 	entry.insert("tag", tag);
+	entry.insert("commit", commit);
 	if let Some(path) = path {
 		entry.insert("path", path);
 	}
 	Ok(Json::Obj(entry))
 }
 
-/// Reads the list again, so a newly listed plugin or tag shows without a restart. When the read
+/// Reads the list again, so a newly listed plugin or version shows without a restart. When the read
 /// fails, the last list this run read answers (empty before the first).
 pub async fn listed_plugins(app: &App) -> Json {
 	let file = app.plugins.list_file.lock().clone();
@@ -100,7 +107,7 @@ pub(crate) fn listed_entry(app: &App, id: &str) -> Option<Json> {
 }
 
 /// Ok when the downloaded manifest has the `id`, `uses`, `network`, `lesson` and `space` the entry
-/// was reviewed with, so a tag can't carry more access than the list shows or show elsewhere.
+/// was reviewed with, so it gets only the access and placement the list shows.
 pub(crate) fn same_as_reviewed(entry: &Json, manifest: &Json) -> Result<(), String> {
 	fn set(list: &Json) -> Vec<&str> {
 		let mut items = list.strs();
@@ -112,7 +119,7 @@ pub(crate) fn same_as_reviewed(entry: &Json, manifest: &Json) -> Result<(), Stri
 		&& set(&manifest["network"]) == set(&entry["network"])
 		&& manifest["lesson"] == entry["lesson"]
 		&& manifest["space"] == entry["space"];
-	if same { Ok(()) } else { Err("This tag of the plugin isn't what godspeed's list checked.".to_owned()) }
+	if same { Ok(()) } else { Err("This plugin doesn't match what godspeed's list checked.".to_owned()) }
 }
 
 #[cfg(test)]
@@ -121,7 +128,7 @@ mod tests {
 
 	use super::*;
 
-	const MEMES: &str = r#"{ "repo": "808arc/meme-plugin", "tag": "v0.2.0", "id": "memes", "name": "Memes", "description": "Turns the question into a meme.", "lesson": { "label": "Memes" }, "uses": ["agent"], "network": ["api.memegen.link"], "stars": 5 }"#;
+	const MEMES: &str = r#"{ "repo": "808arc/meme-plugin", "tag": "v0.2.0", "commit": "0123456789abcdef0123456789abcdef01234567", "id": "memes", "name": "Memes", "description": "Turns the question into a meme.", "lesson": { "label": "Memes" }, "uses": ["agent"], "network": ["api.memegen.link"], "stars": 5 }"#;
 
 	fn list_of(entries: &[&str]) -> String {
 		format!(r#"{{ "version": 1, "plugins": [{}] }}"#, entries.join(","))
@@ -132,12 +139,28 @@ mod tests {
 		let list = parse_list(&list_of(&[MEMES]));
 		assert_eq!(
 			stringify(&list),
-			r#"[{"id":"memes","name":"Memes","description":"Turns the question into a meme.","lesson":{"label":"Memes"},"network":["api.memegen.link"],"uses":["agent"],"repo":"808arc/meme-plugin","tag":"v0.2.0"}]"#
+			r#"[{"id":"memes","name":"Memes","description":"Turns the question into a meme.","lesson":{"label":"Memes"},"network":["api.memegen.link"],"uses":["agent"],"repo":"808arc/meme-plugin","tag":"v0.2.0","commit":"0123456789abcdef0123456789abcdef01234567"}]"#
 		);
 		assert_eq!(parse_list(r#"{ "version": 1, "plugins": [] }"#), json!([]));
 		let in_folder = MEMES.replace(r#""tag": "v0.2.0","#, r#""tag": "memes-v1", "path": "memes-2","#);
 		assert_eq!(parse_list(&list_of(&[&in_folder]))[0]["path"], json!("memes-2"));
 		assert_eq!(parse_list(&list_of(&[&MEMES.replace(r#""stars": 5"#, r#""path": null"#)]))[0].get("path"), None);
+	}
+
+	#[test]
+	fn the_official_legacy_memes_listing_gets_its_reviewed_commit() {
+		let legacy = r#"{ "repo": "bayshores/godspeed-plugins", "tag": "memes-v0.1.0", "path": "memes", "id": "memes", "name": "Memes", "description": "Makes a meme from your lesson.", "lesson": { "label": "Memes" }, "uses": ["agent"], "network": ["api.memegen.link"] }"#;
+		let list = parse_list(&list_of(&[legacy]));
+		assert_eq!(list[0]["commit"], json!("37217e648b732aed2924360d5e242d9edd51654e"));
+		for entry in [
+			legacy.replace("bayshores/godspeed-plugins", "example/godspeed-plugins"),
+			legacy.replace("memes-v0.1.0", "memes-v0.1.1"),
+			legacy.replace(r#""path": "memes""#, r#""path": "other""#),
+			legacy.replace(r#""id": "memes""#, r#""id": "other""#),
+			legacy.replace(r#""id": "memes""#, r#""id": "memes", "commit": null"#),
+		] {
+			assert_eq!(parse_list(&list_of(&[&entry])), json!([]), "{entry}");
+		}
 	}
 
 	#[test]
@@ -152,6 +175,9 @@ mod tests {
 		let bad_entry = |field: &str, value: &str| MEMES.replacen(&format!(r#""{field}": "#), &format!(r#""{field}": {value}, "was": "#), 1);
 		let bad = [
 			"3".to_owned(),
+			MEMES.replace(r#""commit": "0123456789abcdef0123456789abcdef01234567", "#, ""),
+			bad_entry("commit", r#""0123456""#),
+			bad_entry("commit", r#""v0.2.0""#),
 			bad_entry("repo", r#""808arc""#),
 			bad_entry("repo", r#""../x/y""#),
 			bad_entry("repo", r#""808arc/..""#),

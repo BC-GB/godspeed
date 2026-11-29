@@ -91,3 +91,4 @@ export * from "./plan-step-bar.ts";
 // changelog.ts: the release notes (src/shared/changelog.json)
 // and the version math the "What's new" dialog uses. Pure, browser-safe.
 export * from "./changelog.ts";
+export { default as demoPolicy } from "../demo-policy.json";

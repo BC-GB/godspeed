@@ -6,6 +6,8 @@ use std::path::Path;
 
 use gs_base::fsx::node_error_message;
 
+use crate::{MAX_SOURCE_FILE_BYTES, SOURCE_FILE_LIMIT};
+
 pub(crate) fn open_failed(err: &io::Error, path: &Path) -> String {
 	node_error_message(err, "open", path)
 }
@@ -15,13 +17,17 @@ pub(crate) fn read_failed(err: &io::Error) -> String {
 	message.strip_suffix(" ''").map_or_else(|| message.clone(), str::to_owned)
 }
 
-/// `fs.readFileSync(path)` with its error text.
+/// A source file's bytes, bounded even if the file grows during the read.
 pub(crate) fn read_file(path: &Path) -> Result<Vec<u8>, String> {
-	read_file_limited(path, u64::MAX - 1, "The file is too large.")
+	read_file_limited(path, MAX_SOURCE_FILE_BYTES, SOURCE_FILE_LIMIT)
 }
 
 pub(crate) fn read_file_limited(path: &Path, limit: u64, limit_error: &str) -> Result<Vec<u8>, String> {
 	let file = std::fs::File::open(path).map_err(|e| open_failed(&e, path))?;
+	read_opened_limited(file, limit, limit_error)
+}
+
+pub(crate) fn read_opened_limited(file: std::fs::File, limit: u64, limit_error: &str) -> Result<Vec<u8>, String> {
 	if file.metadata().map_err(|e| read_failed(&e))?.len() > limit {
 		return Err(limit_error.to_owned());
 	}

@@ -16,6 +16,7 @@ gs-base.workspace = true
 gs-services.workspace = true
 gs-core.workspace = true
 gs-engine.workspace = true
+gs-pdf.workspace = true
 gs-shell-rpc.workspace = true
 axum.workspace = true
 bytes.workspace = true

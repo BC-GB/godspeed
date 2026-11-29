@@ -14,7 +14,7 @@ All Rust lives in `crates/`, a Cargo workspace (`Cargo.toml` at repo root, toolc
 | `shell-rpc` (gs-shell-rpc) | line protocol between server and desktop shell |
 | `store` (gs-store) | every data file, read and written byte for byte as earlier versions did |
 | `media` | image re-encoding, SVG to PNG, PNG fixes |
-| `pdf` | pdfium on one thread: text, shape, search, page images |
+| `pdf` | Pdfium worker processes for text, shape, search and page images |
 | `files` | space files to text, linked folder walks, fingerprints |
 | `search` | embedding model (ort), MiniSearch BM25+, fusion, index tables |
 | `web` | web page to markdown, PDF downloads, plugin zips, godspeed's plugin list from GitHub |
@@ -160,7 +160,7 @@ Locks outside `LockKey`, each guarding one piece of memory or one task:
 ### Working directory and files
 
 - The working directory sits beside `ui/`, `models/` (`Snowflake/snowflake-arctic-embed-xs`) and `pdfjs-dist/` (`Paths::resources`).
-- pdfium's library sits there too (package pdf decides the file name) unless `LH_PDFIUM_PATH` names the file. The Mac app keeps it in `Contents/Frameworks`, where the bundler signs it. `scripts/fetch-pdfium.mjs` downloads the pinned library into `.stage/`.
+- Pdfium's library sits there too (package pdf decides the file name) unless `LH_PDFIUM_PATH` names the file. The same server binary runs PDF jobs in child processes with a cleared environment, a 30-second deadline and a four-job queue. The Linux worker also limits its address space to 384 MiB. The Mac app keeps the library in `Contents/Frameworks`, where the bundler signs it. `scripts/fetch-pdfium.mjs` downloads the pinned library into `.stage/`.
 - A debug build (`cargo build`) keeps the godspeed folder in `<data>/godspeed-folder` until the learner picks one, so a dev run never rewrites the real `~/godspeed`. A release build uses `~/godspeed`.
 - The app version is package.json's, baked in at build time (`config::VERSION`).
 

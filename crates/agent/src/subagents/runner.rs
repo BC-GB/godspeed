@@ -9,7 +9,8 @@
 //! brief), and it still steers: the teacher must learn the outcome.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
@@ -30,10 +31,11 @@ use super::aborts::JobAborts;
 use super::demo_builder::run_demo_builder;
 use super::headless::HeadlessApi;
 use super::job_agent::JobAgent;
-use super::pdf_reader::{Keeper, run_pdf_reader_agent};
+use super::pdf_reader::{Keeper, run_pdf_reader_at};
 use super::pi_run::{JobAgentOptions, OnActivity, OnUsage};
 use super::researcher::{ResearcherRunOptions, run_researcher_agent};
-use crate::fs_tools::fs_shared::resolve_source_path;
+use crate::fs_tools::access::FileAccess;
+use crate::fs_tools::protected::Protected;
 
 /// What the runner needs from the server: its stores, `deliver`, the agent the jobs run on, and the
 /// server state the runner reads.
@@ -44,6 +46,7 @@ pub trait JobHost: Send + Sync {
 	/// The lesson `chat_id` answers its job's permission questions.
 	fn approve(&self, chat_id: &str) -> Approve;
 	fn pdf(&self) -> &Pdf;
+	fn file_access(&self, chat_id: &str) -> FileAccess;
 	fn job_aborts(&self) -> &JobAborts;
 	/// `os.tmpdir()`: the research job's PDF folder goes here.
 	fn tmp_dir(&self) -> &Path;
@@ -53,9 +56,8 @@ pub trait JobHost: Send + Sync {
 	/// Hands a finished job's steer to the lesson's delivery. The runner never waits for it; the
 	/// saved pending delivery survives a restart.
 	fn deliver(&self, steer: Json) -> BoxFuture<'static, Result<(), String>>;
-	/// The space PDF at `path` with its kept pages; None when the path is not a ready space PDF
-	/// still holding the content it was read as (the PDF reader then cannot keep pages).
-	fn kept_pages(&self, path: &Path) -> BoxFuture<'static, Option<KeptPages>>;
+	/// The ready PDF version in this lesson’s space with the same bytes as the job input.
+	fn kept_pages(&self, chat_id: &str, path: &Path, fingerprint: &str) -> BoxFuture<'static, Option<KeptPages>>;
 	/// Keeps one page of that file as Markdown, which search then gets.
 	fn keep_page(&self, file: &KeptPages, page: u32, markdown: &str) -> Result<(), String>;
 	/// A demo or PDF job's new activity line, after it is saved: the PDF reader's lines
@@ -344,17 +346,72 @@ impl JobRunner {
 		let path = input["path"].as_str().map(trim).unwrap_or_default();
 		let question = input["question"].str_or_empty();
 		self.update(job_id, json!({ "activity": "reading pdf" }));
-		let keeper = self.host.kept_pages(&resolve_source_path(Some(path))).await.map(|mut file| {
-			let host = self.host.clone();
-			Keeper { file_id: file.file_id.clone(), pages: std::mem::take(&mut file.pages), keep: Box::new(move |page, markdown| host.keep_page(&file, page, markdown)) }
-		});
-		let result = run_pdf_reader_agent(path, question, self.host.pdf(), keeper, &self.job_agent_options(&job, ctx)).await;
+		let chat_id = job["chatId"].str_or_empty();
+		let access = self.host.file_access(chat_id);
+		let temporary = self.host.tmp_dir().to_owned();
+		let given = path.to_owned();
+		let snapshot = gs_base::tasks::spawn_blocking("pdf input", move || PdfInput::copy(&access, &given, &temporary)).await;
+		let result = match snapshot {
+			Ok(Ok(source)) => {
+				let keeper = self.host.kept_pages(chat_id, &source.original, &source.fingerprint).await.map(|mut file| {
+					let host = self.host.clone();
+					Keeper { file_id: file.file_id.clone(), pages: std::mem::take(&mut file.pages), keep: Box::new(move |page, markdown| host.keep_page(&file, page, markdown)) }
+				});
+				run_pdf_reader_at(&source.original, &source.file, question, self.host.pdf(), keeper, &self.job_agent_options(&job, ctx)).await
+			}
+			Ok(Err(reason)) => failure_result(JobKind::Pdf, Some(&input), &reason),
+			Err(err) => failure_result(JobKind::Pdf, Some(&input), &err.to_string()),
+		};
 		static FAILED: std::sync::LazyLock<Re> = std::sync::LazyLock::new(|| Re::new(r"^PDF failed:\s*", "i"));
 		let brief = result["brief"].str_or_empty();
 		if FAILED.test(brief) && self.still_running(job_id) {
 			self.update(job_id, json!({ "error": FAILED.replace(brief, "") }));
 		}
 		self.finish_job(job_id, result);
+	}
+}
+
+/// Keep the bytes authorized by the file tool boundary for every parser call in this job.
+struct PdfInput {
+	fingerprint: String,
+	original: PathBuf,
+	folder: PathBuf,
+	file: PathBuf,
+}
+
+impl PdfInput {
+	fn copy(access: &FileAccess, given: &str, temp: &Path) -> Result<Self, String> {
+		let original = access.path(given, &Protected::current())?;
+		let input = access.open(&original)?;
+		let folder = make_temp_dir(temp, "lesson-pdf-")?;
+		let mut copy = Self { file: folder.join("source.pdf"), fingerprint: String::new(), folder, original };
+		let mut output = std::fs::File::create_new(&copy.file).map_err(|err| err.to_string())?;
+		let mut input = input.take(gs_pdf::MAX_PDF_BYTES + 1);
+		let mut bytes = vec![0; 64 * 1024];
+		let mut count = 0;
+		let mut hash = gs_base::hash::Hasher::new();
+		loop {
+			let read = input.read(&mut bytes).map_err(|err| err.to_string())?;
+			if read == 0 {
+				break;
+			}
+			count += read as u64;
+			if count > gs_pdf::MAX_PDF_BYTES {
+				return Err(gs_pdf::TOO_LARGE.to_owned());
+			}
+			hash.update(&bytes[..read]);
+			output.write_all(&bytes[..read]).map_err(|err| err.to_string())?;
+		}
+		copy.fingerprint = hash.hex()[..16].to_owned();
+		Ok(copy)
+	}
+}
+
+impl Drop for PdfInput {
+	fn drop(&mut self) {
+		if let Err(err) = std::fs::remove_dir_all(&self.folder) {
+			eprintln!("[pdf input] could not remove a temporary copy: {err}");
+		}
 	}
 }
 

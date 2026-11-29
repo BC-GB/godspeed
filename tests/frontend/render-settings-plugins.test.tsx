@@ -72,7 +72,8 @@ const CARDS: InstalledPlugin = {
 };
 const { name, description, lesson, network, uses } = (MEMES as Extract<InstalledPlugin, { manifest: unknown }>).manifest;
 const MEMES_ABOUT = { name, description, lesson, network, uses };
-const QUIZ: ListedPlugin = { id: "quiz", repo: "ann/quiz", tag: "v1.0.0", name: "Quiz", description: "Five quick questions", space: { label: "Quiz" }, network: [], uses: ["space"] };
+const COMMIT = "0123456789abcdef0123456789abcdef01234567";
+const QUIZ: ListedPlugin = { id: "quiz", repo: "ann/quiz", tag: "v1.0.0", commit: COMMIT, name: "Quiz", description: "Five quick questions", space: { label: "Quiz" }, network: [], uses: ["space"] };
 const BROKEN: InstalledPlugin = { id: "old-quiz", folder: "/home/godspeed/plugins/old-quiz", error: "manifest.json: version must be like 1.0.0" };
 
 interface Call {
@@ -279,7 +280,7 @@ describe("Settings, Plugins", () => {
 	});
 
 	it("with plugins on the list to add, Add shows the Add sheet: the line, a row each, then the folder", async () => {
-		serve([MEMES], undefined, [{ ...QUIZ }, { id: "memes", repo: "808arc/meme-plugin", tag: "v0.2.0", ...MEMES_ABOUT }]);
+		serve([MEMES], undefined, [{ ...QUIZ }, { id: "memes", repo: "808arc/meme-plugin", tag: "v0.2.0", commit: COMMIT, ...MEMES_ABOUT }]);
 		(window as { lh?: unknown }).lh = { pickFolder: async () => null };
 		await mount();
 		await click("plugins-add");
@@ -294,14 +295,14 @@ describe("Settings, Plugins", () => {
 		assert.equal(sheet.textContent, "Checked by godspeed.QuizFive quick questions. Uses the space's facts.AddFrom a folderChoose");
 	});
 
-	it("a listed add sends only its id, reads Adding… while it runs, then opens the new plugin's sheet", async () => {
+	it("a listed add sends the selected source, reads Adding… while it runs, then opens the new plugin's sheet", async () => {
 		let finish: (r: Response) => void = () => {};
-		const added: InstalledPlugin = { id: "quiz", folder: "/p/quiz", enabled: true, values: {}, source: { repo: "ann/quiz", tag: "v1.0.0" }, manifest: { ...QUIZ, version: "1.0.0", author: "ann", entry: "index.html", settings: [] } };
+		const added: InstalledPlugin = { id: "quiz", folder: "/p/quiz", enabled: true, values: {}, source: { repo: "ann/quiz", tag: "v1.0.0", commit: COMMIT }, manifest: { ...QUIZ, version: "1.0.0", author: "ann", entry: "index.html", settings: [] } };
 		const server = serve([MEMES], () => new Promise((done) => (finish = done)), [QUIZ]);
 		await mount();
 		await click("plugins-add");
 		await click("plugins-listed-add-quiz");
-		assert.deepEqual(server.calls.find((c) => c.method === "POST")!.body, { from: "list", id: "quiz" });
+		assert.deepEqual(server.calls.find((c) => c.method === "POST")!.body, { from: "list", id: "quiz", repo: "ann/quiz", tag: "v1.0.0", commit: COMMIT });
 		assert.equal(q("plugins-listed-add-quiz")!.textContent, "Adding…");
 		assert.ok(q("plugins-listed-add-quiz")!.hasAttribute("disabled"));
 		server.set([MEMES, added]);
@@ -315,18 +316,19 @@ describe("Settings, Plugins", () => {
 	});
 
 	it("a failed listed add says so under its row and only then", async () => {
-		serve([], () => Response.json({ error: "This tag of the plugin isn't what godspeed's list checked." }, { status: 400 }), [QUIZ]);
+		const message = "The plugin listing changed. Reopen Plugins to review it before installing.";
+		serve([], () => Response.json({ error: message }, { status: 409 }), [QUIZ]);
 		await mount();
 		await click("plugins-add");
 		assert.ok(q("plugin-error") === null);
 		assert.ok(q("plugins-from-folder") === null, "no folder chooser outside the desktop app");
 		await click("plugins-listed-add-quiz");
-		assert.equal(q("plugin-error")!.textContent, "Quiz couldn't be added.");
+		assert.equal(q("plugin-error")!.textContent, message);
 		assert.equal(q("plugins-listed-add-quiz")!.textContent, "Add");
 	});
 
 	it("with nothing on the list to add, Add opens the folder chooser itself", async () => {
-		serve([MEMES], undefined, [{ id: "memes", repo: "808arc/meme-plugin", tag: "v0.2.0", ...MEMES_ABOUT }]);
+		serve([MEMES], undefined, [{ id: "memes", repo: "808arc/meme-plugin", tag: "v0.2.0", commit: COMMIT, ...MEMES_ABOUT }]);
 		let asked = 0;
 		(window as { lh?: unknown }).lh = { pickFolder: async () => (asked++, null) };
 		await mount();
@@ -338,22 +340,22 @@ describe("Settings, Plugins", () => {
 	it("a plugin from the list whose listed tag moved shows Update left of Remove; a failure says so", async () => {
 		const fromList = { ...MEMES, source: { repo: "808arc/meme-plugin", tag: "v0.1.0" } } as InstalledPlugin;
 		let finish: (r: Response) => void = () => {};
-		const server = serve([fromList], () => new Promise((done) => (finish = done)), [{ id: "memes", repo: "808arc/meme-plugin", tag: "v0.2.0", ...MEMES_ABOUT }]);
+		const server = serve([fromList], () => new Promise((done) => (finish = done)), [{ id: "memes", repo: "808arc/meme-plugin", tag: "v0.2.0", commit: COMMIT, ...MEMES_ABOUT }]);
 		(window as { lh?: unknown }).lh = { openPath: async () => {} };
 		await mount();
 		const keys = [...q("plugin-sheet")!.querySelectorAll("button")].slice(-3).map((b) => b.textContent);
 		assert.deepEqual(keys, ["Show folder", "Update", "Remove"]);
 		await click("plugin-update");
-		assert.deepEqual(server.calls.find((c) => c.method === "POST")!.body, { from: "list", id: "memes" });
+		assert.deepEqual(server.calls.find((c) => c.method === "POST")!.body, { from: "list", id: "memes", repo: "808arc/meme-plugin", tag: "v0.2.0", commit: COMMIT });
 		assert.equal(q("plugin-update")!.textContent, "Updating…");
 		assert.ok(q("plugin-update")!.hasAttribute("disabled") && q("plugin-remove")!.hasAttribute("disabled"));
 		await act(async () => finish(Response.json({ error: "Couldn't download the plugin: fetch failed" }, { status: 502 })));
-		assert.equal(q("plugin-error")!.textContent, "Memes couldn't be updated.");
+		assert.equal(q("plugin-error")!.textContent, "Couldn't download the plugin: fetch failed");
 	});
 
 	it("no Update for the listed tag already installed, nor for a plugin added from a folder", async () => {
-		const listed = [{ id: "memes", repo: "808arc/meme-plugin", tag: "v0.2.0", ...MEMES_ABOUT }];
-		serve([{ ...MEMES, source: { repo: "808arc/meme-plugin", tag: "v0.2.0" } } as InstalledPlugin], undefined, listed);
+		const listed = [{ id: "memes", repo: "808arc/meme-plugin", tag: "v0.2.0", commit: COMMIT, ...MEMES_ABOUT }];
+		serve([{ ...MEMES, source: { repo: "808arc/meme-plugin", tag: "v0.2.0", commit: COMMIT } } as InstalledPlugin], undefined, listed);
 		await mount();
 		assert.ok(q("plugin-sheet") && q("plugin-update") === null);
 		await act(async () => root?.unmount());

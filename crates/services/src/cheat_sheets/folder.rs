@@ -2,10 +2,8 @@
 //! there comes in as a new version.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
 
-use gs_agent::subagents::cheat_sheet_writer::TakenPdf;
 use gs_base::fsx::node_error_message;
 use gs_base::locks::LockKey;
 use gs_base::time::iso_now;
@@ -14,18 +12,12 @@ use gs_base::text::cmp16;
 use gs_core::study::cheat_sheet::{current_version, newer_folder_pdf, sheet_folder_name, with_version};
 use gs_json::{Json, js_number, json};
 
-use super::cheat_sheet_pdf::take_sheet_pdf;
+use super::cheat_sheet_pdf::{TakenPdf, take_sheet_pdf};
 use super::context::{Context, Saved, sheet_now};
 use crate::outcome::Outcome;
 use crate::App;
 use crate::app::agent_folder::cheat_sheets_dir;
 use crate::app::disk::make_dir;
-
-pub(super) struct Folder {
-	pub sheet: Json,
-	pub path: PathBuf,
-	pub files: Vec<String>,
-}
 
 /// The names in a folder (UTF-8, lossy), in directory order.
 fn names(dir: &std::path::Path) -> std::io::Result<Vec<String>> {
@@ -34,7 +26,7 @@ fn names(dir: &std::path::Path) -> std::io::Result<Vec<String>> {
 
 /// The sheet's working folder, made if missing: the one it was given at its first request, else
 /// a new one named for the space and deadline.
-pub(super) fn working_folder(app: &App, ctx: &Context, sheet: &Json) -> Result<Folder, String> {
+pub(super) fn working_folder(app: &App, ctx: &Context, mut sheet: Json) -> Result<Json, String> {
 	let root = cheat_sheets_dir(app);
 	make_dir(&root)?;
 	let mut taken: HashSet<String> = names(&root).map_err(|e| node_error_message(&e, "scandir", &root))?.iter().map(|n| n.to_lowercase()).collect();
@@ -42,23 +34,18 @@ pub(super) fn working_folder(app: &App, ctx: &Context, sheet: &Json) -> Result<F
 		Some(folder) => folder.to_owned(),
 		None => unique_name(&sheet_folder_name(&ctx.space_name, &ctx.deadline.name), &mut taken),
 	};
-	let dir = root.join(&name);
-	make_dir(&dir)?;
-	let mut files: Vec<String> = names(&dir).map_err(|e| node_error_message(&e, "scandir", &dir))?.into_iter().filter(|n| !n.starts_with('.')).collect();
-	files.sort_by(|a, b| cmp16(a, b));
-	let mut sheet = sheet.clone();
+	make_dir(&root.join(&name))?;
 	if sheet["folder"].as_str().is_none_or(str::is_empty)
 		&& let Some(o) = sheet.as_obj_mut()
 	{
 		o.insert("folder", name);
 	}
-	Ok(Folder { sheet, path: dir, files })
+	Ok(sheet)
 }
 
 /// A PDF in the working folder newer than the current version (the learner changed the sheet
-/// outside godspeed, say in their agent's own chat) is kept as a new version, after the same
-/// checks as one the agent sends. Not while the agent works on the sheet; each file is looked at
-/// once. True when a version was added.
+/// outside godspeed) is checked and kept as a new version. Wait until the chat's request ends,
+/// and check each file once. True when a version was added.
 pub(super) async fn take_folder_pdf(app: &App, ctx: &Context) -> Outcome<bool> {
 	let Saved::Sheet(sheet) = &ctx.saved else { return Ok(false) };
 	let Some(folder) = ctx.saved.folder() else { return Ok(false) };

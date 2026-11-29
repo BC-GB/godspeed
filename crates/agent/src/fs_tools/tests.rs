@@ -19,6 +19,7 @@ use gs_pdf::test_support::shared_pdf;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+use super::access::FileAccess;
 use super::find::find_tool;
 use super::grep::grep_tool;
 use super::ls::ls_tool;
@@ -122,7 +123,7 @@ fn protected_paths(dir: &TempDir) -> [String; 3] {
 async fn read_refuses_protected_paths() {
 	let dir = TempDir::new("read-protected");
 	for given in protected_paths(&dir) {
-		assert_eq!(err(&read_tool(), json!({ "path": given.as_str() })).await, format!("Access denied: {given} is a protected location."));
+		assert_eq!(err(&read_tool(FileAccess::new([dir.path().to_owned()])), json!({ "path": given.as_str() })).await, format!("Access denied: {given} is a protected location."));
 	}
 }
 
@@ -131,9 +132,9 @@ async fn ls_refuses_protected_paths_and_leaves_them_out_of_listings() {
 	let dir = TempDir::new("ls-protected");
 	dir.put("a.txt", "x");
 	for given in protected_paths(&dir) {
-		assert_eq!(err(&ls_tool(), json!({ "path": given.as_str() })).await, format!("Access denied: {given} is a protected location."));
+		assert_eq!(err(&ls_tool(FileAccess::new([dir.path().to_owned()])), json!({ "path": given.as_str() })).await, format!("Access denied: {given} is a protected location."));
 	}
-	assert_eq!(ok(&ls_tool(), json!({ "path": dir.text("") })).await, "a.txt");
+	assert_eq!(ok(&ls_tool(FileAccess::new([dir.path().to_owned()])), json!({ "path": dir.text("") })).await, "a.txt");
 }
 
 #[tokio::test]
@@ -142,9 +143,9 @@ async fn find_refuses_protected_paths_and_walks_around_them() {
 	dir.put("a.txt", "x");
 	dir.put("sub/.env.local", "x");
 	for given in protected_paths(&dir) {
-		assert_eq!(err(&find_tool(), json!({ "pattern": "*", "path": given.as_str() })).await, format!("Access denied: {given} is a protected location."));
+		assert_eq!(err(&find_tool(FileAccess::new([dir.path().to_owned()])), json!({ "pattern": "*", "path": given.as_str() })).await, format!("Access denied: {given} is a protected location."));
 	}
-	assert_eq!(ok(&find_tool(), json!({ "pattern": "**", "path": dir.text("") })).await, "a.txt");
+	assert_eq!(ok(&find_tool(FileAccess::new([dir.path().to_owned()])), json!({ "pattern": "**", "path": dir.text("") })).await, "a.txt");
 }
 
 #[tokio::test]
@@ -153,9 +154,22 @@ async fn grep_refuses_protected_paths_and_walks_around_them() {
 	dir.put("a.txt", "x");
 	dir.put("sub/.env.local", "x");
 	for given in protected_paths(&dir) {
-		assert_eq!(err(&grep_tool(), json!({ "pattern": "x", "path": given.as_str() })).await, format!("Access denied: {given} is a protected location."));
+		assert_eq!(err(&grep_tool(FileAccess::new([dir.path().to_owned()])), json!({ "pattern": "x", "path": given.as_str() })).await, format!("Access denied: {given} is a protected location."));
 	}
-	assert_eq!(ok(&grep_tool(), json!({ "pattern": "x", "path": dir.text("") })).await, "a.txt:1: x");
+	assert_eq!(ok(&grep_tool(FileAccess::new([dir.path().to_owned()])), json!({ "pattern": "x", "path": dir.text("") })).await, "a.txt:1: x");
+}
+
+#[tokio::test]
+async fn a_lesson_read_uses_only_its_granted_roots() {
+	let dir = TempDir::new("lesson-roots");
+	dir.put("working/notes.txt", "A study note");
+	dir.put("attachments/reading.txt", "An attachment");
+	dir.put("elsewhere/notes.txt", "An unrelated note");
+	let access = FileAccess::new([dir.path().join("working"), dir.path().join("attachments")]);
+	let tool = read_tool(access);
+	assert_eq!(ok(&tool, json!({ "path": "notes.txt" })).await, "A study note");
+	assert_eq!(ok(&tool, json!({ "path": dir.text("attachments/reading.txt") })).await, "An attachment");
+	assert!(err(&tool, json!({ "path": dir.text("elsewhere/notes.txt") })).await.starts_with("Access denied"));
 }
 
 // read
@@ -164,7 +178,7 @@ async fn grep_refuses_protected_paths_and_walks_around_them() {
 async fn read_returns_text_by_lines() {
 	let dir = TempDir::new("read");
 	dir.put("a.txt", "one\ntwo\nthree\n");
-	let tool = read_tool();
+	let tool = read_tool(FileAccess::new([dir.path().to_owned()]));
 	let file = dir.text("a.txt");
 	assert_eq!(ok(&tool, json!({ "path": file.as_str() })).await, "one\ntwo\nthree\n");
 	assert_eq!(ok(&tool, json!({ "path": file.as_str(), "offset": 2, "limit": 1 })).await, "two\n\n[2 more lines in file. Use offset=3 to continue.]");
@@ -191,7 +205,7 @@ async fn attached(tool: &Arc<dyn Tool>, file: &str) -> (String, (u32, u32)) {
 async fn read_attaches_small_pictures_as_they_are() {
 	let dir = TempDir::new("read-small");
 	dir.put("pic.PNG", picture(image::ImageFormat::Png, 8, 6));
-	let tool = read_tool();
+	let tool = read_tool(FileAccess::new([dir.path().to_owned()]));
 	assert_eq!(attached(&tool, &dir.text("pic.PNG")).await, ("image/png".to_owned(), (8, 6)));
 	let result = tool.execute(json!({ "path": dir.text("pic.PNG") }), ToolContext { tool_call_id: "c".to_owned(), abort: Abort::new() }).await.unwrap();
 	assert!(result["content"][0]["text"].as_str().unwrap().starts_with("Read image file [image/png] \u{2014} pic.PNG ("));
@@ -203,7 +217,7 @@ async fn read_shrinks_big_pictures_and_turns_other_formats_into_png_or_jpeg() {
 	dir.put("big.png", picture(image::ImageFormat::Png, 3000, 2000));
 	dir.put("old.bmp", picture(image::ImageFormat::Bmp, 40, 30));
 	dir.put("not-a-picture.png", [1u8, 2, 3, 4]);
-	let tool = read_tool();
+	let tool = read_tool(FileAccess::new([dir.path().to_owned()]));
 	assert_eq!(attached(&tool, &dir.text("big.png")).await, ("image/png".to_owned(), (1568, 1045)));
 	assert_eq!(attached(&tool, &dir.text("old.bmp")).await, ("image/jpeg".to_owned(), (40, 30)));
 	assert_eq!(err(&tool, json!({ "path": dir.text("not-a-picture.png") })).await, "Can't read not-a-picture.png.");
@@ -214,7 +228,7 @@ async fn read_refuses_binaries() {
 	let dir = TempDir::new("read-binary");
 	dir.put("data.bin", [0u8, 1, 2]);
 	dir.put("paper.pdf", "%PDF-1.4");
-	let tool = read_tool();
+	let tool = read_tool(FileAccess::new([dir.path().to_owned()]));
 	assert_eq!(ok(&tool, json!({ "path": dir.text("data.bin") })).await, "data.bin is a binary file (3B), not readable as text.");
 	assert_eq!(ok(&tool, json!({ "path": dir.text("paper.pdf") })).await, "paper.pdf is a binary file (8B), not readable as text. For a PDF, dispatch a pdf job if you have that tool.");
 }
@@ -223,7 +237,7 @@ async fn read_refuses_binaries() {
 async fn read_words_failures_like_node() {
 	let dir = TempDir::new("read-fail");
 	dir.put("sub/x.txt", "x");
-	let tool = read_tool();
+	let tool = read_tool(FileAccess::new([dir.path().to_owned()]));
 	assert_eq!(err(&tool, json!({ "path": dir.text("missing.txt") })).await, format!("ENOENT: no such file or directory, open '{}'", dir.text("missing.txt")));
 	assert_eq!(err(&tool, json!({ "path": dir.text("missing.pdf") })).await, format!("ENOENT: no such file or directory, stat '{}'", dir.text("missing.pdf")));
 	// Links and locks need macOS or Linux, and Node's EISDIR for a folder was only seen there.
@@ -248,7 +262,7 @@ async fn ls_sorts_without_case_and_marks_folders() {
 		dir.put(name, "");
 	}
 	dir.put("folder/in.txt", "");
-	let tool = ls_tool();
+	let tool = ls_tool(FileAccess::new([dir.path().to_owned()]));
 	assert_eq!(ok(&tool, json!({ "path": dir.text("") })).await, ".hidden\na.txt\nB.txt\nC.txt\nfolder/");
 	assert_eq!(ok(&tool, json!({ "path": dir.text(""), "limit": 2 })).await, ".hidden\na.txt\n\n[Truncated: 2 entries limit]");
 	#[cfg(unix)]
@@ -264,7 +278,7 @@ async fn ls_words_failures() {
 	let dir = TempDir::new("ls-fail");
 	dir.put("file.txt", "");
 	fs::create_dir(dir.path().join("empty")).unwrap();
-	let tool = ls_tool();
+	let tool = ls_tool(FileAccess::new([dir.path().to_owned()]));
 	assert_eq!(ok(&tool, json!({ "path": dir.text("empty") })).await, "Directory is empty");
 	assert_eq!(err(&tool, json!({ "path": dir.text("nope") })).await, format!("Path not found: {}", dir.text("nope")));
 	assert_eq!(err(&tool, json!({ "path": dir.text("file.txt") })).await, format!("Not a directory: {}", dir.text("file.txt")));
@@ -281,7 +295,7 @@ async fn ls_cuts_at_fifty_kb() {
 	for i in 0..300 {
 		dir.put(&format!("{i:03}-{}", "x".repeat(200)), "");
 	}
-	let out = ok(&ls_tool(), json!({ "path": dir.text("") })).await;
+	let out = ok(&ls_tool(FileAccess::new([dir.path().to_owned()])), json!({ "path": dir.text("") })).await;
 	assert!(out.ends_with("\n\n[Truncated: 50.0KB limit]"));
 }
 
@@ -295,7 +309,7 @@ async fn find_matches_globs_and_skips_noise() {
 	}
 	#[cfg(unix)]
 	dir.link("src", "linked");
-	let tool = find_tool();
+	let tool = find_tool(FileAccess::new([dir.path().to_owned()]));
 	let find = |pattern: &str| ok(&tool, json!({ "pattern": pattern, "path": dir.text("") }));
 	assert_eq!(find("*.ts").await, "src/deep/util.spec.ts\nsrc/deep/util.ts\nsrc/main.ts");
 	assert_eq!(find("**/*.spec.ts").await, "src/deep/util.spec.ts");
@@ -312,7 +326,7 @@ async fn find_stops_at_its_limit() {
 	for name in ["a", "b", "c"] {
 		dir.put(name, "");
 	}
-	let tool = find_tool();
+	let tool = find_tool(FileAccess::new([dir.path().to_owned()]));
 	assert_eq!(ok(&tool, json!({ "pattern": "*", "path": dir.text(""), "limit": 2 })).await, "a\nb\n\n[2 results limit reached]");
 	assert_eq!(ok(&tool, json!({ "pattern": "*", "path": dir.text(""), "limit": 3 })).await, "a\nb\nc\n\n[3 results limit reached]");
 	assert_eq!(err(&tool, json!({ "pattern": "*", "path": dir.text("a") })).await, format!("Not a directory: {}", dir.text("a")));
@@ -328,7 +342,7 @@ async fn grep_finds_lines_with_context() {
 	dir.put("sub/b.txt", "hit\n");
 	dir.put("bin.dat", [b'h', b'i', b't', 0]);
 	dir.put("node_modules/n.txt", "hit\n");
-	let tool = grep_tool();
+	let tool = grep_tool(FileAccess::new([dir.path().to_owned()]));
 	let path = dir.text("");
 	let plain = json!({ "pattern": "hit", "path": path.as_str() });
 	assert_eq!(ok(&tool, plain).await, "a.txt:2: two hit\na.txt:5: five hit\nsub/b.txt:1: hit");
@@ -348,7 +362,7 @@ async fn grep_words_bad_patterns_and_files_like_node() {
 	dir.put("a.txt", "x\n");
 	dir.put("big.txt", "a".repeat(2_200_000));
 	dir.put("bin.dat", [0u8; 4]);
-	let tool = grep_tool();
+	let tool = grep_tool(FileAccess::new([dir.path().to_owned()]));
 	let path = dir.text("");
 	assert_eq!(err(&tool, json!({ "pattern": "(", "path": path.as_str() })).await, "Invalid regular expression: /(/: Unterminated group");
 	assert_eq!(err(&tool, json!({ "pattern": "*", "path": path.as_str(), "ignoreCase": true })).await, "Invalid regular expression: /*/i: Nothing to repeat");
@@ -363,7 +377,7 @@ async fn grep_words_bad_patterns_and_files_like_node() {
 async fn grep_cuts_long_lines_and_big_output() {
 	let dir = TempDir::new("grep-long");
 	dir.put("long.txt", format!("hit {}\n", "z".repeat(600)));
-	let tool = grep_tool();
+	let tool = grep_tool(FileAccess::new([dir.path().to_owned()]));
 	let long = ok(&tool, json!({ "pattern": "hit", "path": dir.text("long.txt") })).await;
 	assert_eq!(long, format!("long.txt:1: hit {}\u{2026} [truncated]\n\n[Some lines truncated to 500 chars. Use read tool to see full lines]", "z".repeat(496)));
 	dir.put("many/wide.txt", ("hit ".to_owned() + &"q".repeat(480) + "\n").repeat(200));
@@ -377,7 +391,7 @@ async fn grep_cuts_long_lines_and_big_output() {
 async fn find_and_grep_stop_when_aborted() {
 	let dir = TempDir::new("abort");
 	dir.put("a.txt", "x");
-	for (tool, args) in [(find_tool(), json!({ "pattern": "*", "path": dir.text("") })), (grep_tool(), json!({ "pattern": "x", "path": dir.text("") }))] {
+	for (tool, args) in [(find_tool(FileAccess::new([dir.path().to_owned()])), json!({ "pattern": "*", "path": dir.text("") })), (grep_tool(FileAccess::new([dir.path().to_owned()])), json!({ "pattern": "x", "path": dir.text("") }))] {
 		let abort = Abort::new();
 		abort.abort();
 		let result = tool.execute(args, ToolContext { tool_call_id: "c".to_owned(), abort }).await.unwrap();

@@ -7,7 +7,7 @@
 //! browser.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use futures_util::future::BoxFuture;
 use gs_json::Json;
@@ -16,6 +16,13 @@ use gs_media::svg::{RenderSvgOptions, checked_svg_viewport, render_svg};
 use gs_pdf::{Pdf, RenderedPdfPage};
 use gs_shell_rpc::{DemoResult, ShellLink};
 
+static DEMO_CHECK_POLICY: LazyLock<String> = LazyLock::new(|| {
+	const POLICY: &str = include_str!("../../../../src/shared/demo-policy.json");
+	let policy = gs_json::parse(POLICY).ok().and_then(|policy| policy["contentSecurityPolicy"].as_str().map(str::to_owned));
+	// The shell evaluates the optional probe in the page after loading it.
+	policy.unwrap_or_else(|| "default-src 'none'".to_owned()).replace("script-src 'unsafe-inline'", "script-src 'unsafe-inline' 'unsafe-eval'")
+});
+
 /// What one headless demo run saw.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct DemoRunResult {
@@ -23,7 +30,7 @@ pub struct DemoRunResult {
 	pub console_errors: Vec<String>,
 	/// Uncaught exceptions (window.onerror, unhandled rejections).
 	pub page_errors: Vec<String>,
-	/// Requests that failed (CDN scripts that did not load).
+	/// Requests that failed, including requests blocked by the offline policy.
 	pub failed_requests: Vec<String>,
 	/// The probe expression's value, when one was asked for and it ran (None: undefined).
 	pub probe_result: Option<Json>,
@@ -82,7 +89,9 @@ impl HeadlessApi for RealHeadless {
 
 	fn run_demo<'a>(&'a self, html: &'a str, probe: Option<&'a str>) -> BoxFuture<'a, Result<DemoRunResult, String>> {
 		Box::pin(async move {
-			Ok(self.browser()?.demo(html, probe).await?.into())
+			let browser = self.browser()?;
+			let html = format!(r#"<!doctype html><meta http-equiv="Content-Security-Policy" content="{}">{html}"#, *DEMO_CHECK_POLICY);
+			Ok(browser.demo(&html, probe).await?.into())
 		})
 	}
 
@@ -183,7 +192,14 @@ mod tests {
 
 		assert_eq!(h.render_svg(r#"<svg xmlns="http://www.w3.org/2000/svg"><rect x="1""#).await, Ok(png));
 		let seen = seen.lock();
-		assert!(matches!(&seen[0], ToShell::Demo { html, probe: Some(p), .. } if html == "<p>hi</p>" && p == "1 + 1"));
+		let ToShell::Demo { html, probe, .. } = &seen[0] else { panic!("expected a demo check") };
+		assert_eq!(probe.as_deref(), Some("1 + 1"));
+		let (policy, document) = html.split_once("\">").unwrap();
+		assert!(policy.starts_with("<!doctype html><meta http-equiv=\"Content-Security-Policy\""));
+		assert!(policy.contains("default-src 'none'"));
+		assert!(policy.contains("connect-src 'none'"));
+		assert!(policy.contains("script-src 'unsafe-inline' 'unsafe-eval'"));
+		assert_eq!(document, "<p>hi</p>");
 		assert!(matches!(&seen[2], ToShell::Svg { width: 900, height: 700, .. }), "{:?}", seen[2]);
 	}
 }

@@ -185,6 +185,11 @@ export function SheetChat({
 						</>
 					}
 				/>
+				{view.sheet.folder && (
+					<p className="text-ui text-ink-2">
+						Save your PDF in <span className="select-text break-all">cheat-sheets/{view.sheet.folder}</span> inside your godspeed folder, then reopen this page to import it.
+					</p>
+				)}
 				<div ref={endRef} />
 			</div>
 			<div data-testid="sheet-box" className="flex shrink-0 flex-col gap-2.5 px-[22px] pt-2.5 pb-[22px]">

@@ -3,11 +3,12 @@ use std::path::Path;
 use gs_base::num::math_round;
 use gs_base::text::len16;
 use gs_json::{Json, json};
-use pdfium_render::prelude::{PdfPageObject, PdfPageObjectsCommon, PdfPageXObjectFormObject};
+use pdfium_render::prelude::{PdfPageObject, PdfPageObjectsCommon, PdfPageXObjectFormObject, Pdfium};
 
 use crate::open::{open, page, page_count};
-use crate::text::page_text;
+use crate::text::{add_text, page_text};
 use crate::worker::Pdf;
+use crate::wire;
 
 /// The triage signals for one page.
 #[derive(Debug, Clone, PartialEq)]
@@ -38,29 +39,33 @@ pub struct PdfInfo {
 impl Pdf {
 	/// Page count plus the per-page triage signals. Always the first call on a PDF.
 	pub async fn pdf_info(&self, file: &Path) -> Result<PdfInfo, String> {
+		if self.is_isolated() {
+			return wire::info(self.run_isolated(file, json!({ "operation": "info" }), None).await?);
+		}
 		let file = file.to_owned();
-		self.run(move |pdfium| {
-			let doc = open(pdfium, &file)?;
-			let page_count = page_count(&doc);
-			let mut pages = Vec::new();
-			let mut total_text = 0;
-			for number in 1..=page_count {
-				let page = page(&doc, number)?;
-				let text = page_text(&page)?;
-				let text_length = len16(&text);
-				total_text += text_length;
-				pages.push(PdfPageInfo {
-					page: number,
-					text_length,
-					image_count: images_in(page.objects().iter()),
-					math_density: math_round(math_density(&text) * 10000.0) / 10000.0,
-				});
-			}
-			let mean = math_round(total_text as f64 / f64::from(page_count.max(1)));
-			Ok(PdfInfo { path: file.to_string_lossy().into_owned(), page_count, mean_text_length: mean as u64, pages })
-		})
-		.await
+		self.run_local(move |pdfium| info(pdfium, &file)).await
 	}
+}
+
+pub(crate) fn info(pdfium: &Pdfium, file: &Path) -> Result<PdfInfo, String> {
+	let doc = open(pdfium, file)?;
+	let page_count = page_count(&doc);
+	let mut pages = Vec::new();
+	let mut total_text = 0;
+	for number in 1..=page_count {
+		let page = page(&doc, number)?;
+		let text = page_text(&page)?;
+		let text_length = len16(&text);
+		add_text(&mut total_text, &text)?;
+		pages.push(PdfPageInfo {
+			page: number,
+			text_length,
+			image_count: images_in(page.objects().iter()),
+			math_density: math_round(math_density(&text) * 10000.0) / 10000.0,
+		});
+	}
+	let mean = math_round(total_text as f64 / f64::from(page_count.max(1)));
+	Ok(PdfInfo { path: file.to_string_lossy().into_owned(), page_count, mean_text_length: mean as u64, pages })
 }
 
 /// Images painted by these objects, forms looked into.

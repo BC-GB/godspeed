@@ -11,7 +11,8 @@ use gs_engine::turn::tool_execute::{Image, ImageFileResult};
 use gs_json::Json;
 use gs_media::attach::normalize_image;
 
-use super::fs_shared::{MAX_OUTPUT_BYTES, format_size, off_thread, output_limit, read_error, resolve_source_path};
+use super::access::FileAccess;
+use super::fs_shared::{MAX_OUTPUT_BYTES, format_size, off_thread, output_limit, read_error};
 use super::protected::Protected;
 use crate::tools::fn_tool::FnTool;
 use gs_core::session::schema::{self, integer, string_min};
@@ -26,7 +27,7 @@ fn is_image(ext: &str) -> bool {
 	matches!(ext, ".jpg" | ".jpeg" | ".png" | ".gif" | ".webp" | ".bmp")
 }
 
-pub fn read_tool() -> Arc<dyn Tool> {
+pub fn read_tool(access: FileAccess) -> Arc<dyn Tool> {
 	let parameters = schema::object(
 		&["path"],
 		vec![
@@ -39,24 +40,27 @@ pub fn read_tool() -> Arc<dyn Tool> {
 		"read",
 		format!("Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to {MAX_LINES} lines or {} (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.", output_limit()),
 		parameters,
-		|args, _ctx| async move {
-			let given = args["path"].str_or_empty().to_owned();
-			let file = resolve_source_path(args["path"].as_str());
-			let (offset, limit) = (args["offset"].as_i64(), args["limit"].as_i64());
-			off_thread(move || {
-				Protected::current().refuse(&given, &file)?;
-				read(&file, offset, limit)
-			}).await
+		move |args, _ctx| {
+			let access = access.clone();
+			async move {
+				let given = args["path"].str_or_empty().to_owned();
+				let (offset, limit) = (args["offset"].as_i64(), args["limit"].as_i64());
+				off_thread(move || {
+					let file = access.path(&given, &Protected::current())?;
+					let open = access.open(&file)?;
+					read(&file, open, offset, limit)
+				}).await
+			}
 		},
 	).into_arc()
 }
 
-fn read(file: &Path, offset: Option<i64>, limit: Option<i64>) -> Result<Json, String> {
+fn read(file: &Path, open: std::fs::File, offset: Option<i64>, limit: Option<i64>) -> Result<Json, String> {
 	let name = file.file_name().unwrap_or_default().to_string_lossy();
 	let ext = file.extension().map_or_else(String::new, |ext| format!(".{}", ext.to_string_lossy().to_ascii_lowercase()));
 	let image = is_image(&ext);
 	let pdf = ext == ".pdf";
-	let metadata = std::fs::metadata(file).map_err(|e| fsx::node_error_message(&e, if pdf { "stat" } else { "open" }, file))?;
+	let metadata = open.metadata().map_err(|e| fsx::node_error_message(&e, "stat", file))?;
 	if !metadata.is_file() && !metadata.is_dir() {
 		return Err("Only regular files can be read.".to_owned());
 	}
@@ -64,7 +68,6 @@ fn read(file: &Path, offset: Option<i64>, limit: Option<i64>) -> Result<Json, St
 		return Ok(Json::Str(format!("{name} is a binary file ({}), not readable as text. For a PDF, dispatch a pdf job if you have that tool.", format_size(metadata.len()))));
 	}
 
-	let open = std::fs::File::open(file).map_err(|e| fsx::node_error_message(&e, "open", file))?;
 	let mut reader = BufReader::with_capacity(8192, open);
 	if !image && reader.fill_buf().map_err(|e| read_error(&e, file))?.contains(&0) {
 		return Ok(Json::Str(format!("{name} is a binary file ({}), not readable as text.", format_size(metadata.len()))));
@@ -152,7 +155,7 @@ mod tests {
 		let dir = TempDir::new("input-budget");
 		let path = dir.path().join("sample.png");
 		std::fs::File::create(&path).unwrap().set_len(MAX_INPUT_BYTES + 1).unwrap();
-		assert_eq!(read(&path, None, None), Err(INPUT_LIMIT_MESSAGE.to_owned()));
+		assert_eq!(read(&path, std::fs::File::open(&path).unwrap(), None, None), Err(INPUT_LIMIT_MESSAGE.to_owned()));
 	}
 
 	#[test]

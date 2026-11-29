@@ -90,7 +90,10 @@ async fn answer(stream: TcpStream, route: Arc<impl Fn(&str) -> Option<Route>>, l
 	log.lock().unwrap().push(Seen { path: path.clone(), headers });
 
 	let route = route(&path).unwrap_or_else(|| Route { status: 404, reason: "Not Found".into(), headers: vec![("Content-Type".into(), "text/plain".into())], body: b"no such fixture".to_vec(), content_length: None });
-	let mut head = format!("HTTP/1.1 {} {}\r\nConnection: close\r\nContent-Length: {}\r\n", route.status, route.reason, route.content_length.unwrap_or(route.body.len()));
+	let mut head = format!("HTTP/1.1 {} {}\r\nConnection: close\r\n", route.status, route.reason);
+	if !route.headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("transfer-encoding")) {
+		head.push_str(&format!("Content-Length: {}\r\n", route.content_length.unwrap_or(route.body.len())));
+	}
 	for (name, value) in &route.headers {
 		head.push_str(&format!("{name}: {value}\r\n"));
 	}

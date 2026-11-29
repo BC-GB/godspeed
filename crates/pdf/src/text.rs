@@ -1,13 +1,38 @@
 use std::path::Path;
 
+use gs_base::text::len16;
 use gs_json::lone::from_utf16;
+use gs_json::json;
 use pdfium_render::prelude::{PdfPage, PdfPoints, PdfRect, PdfRenderConfig};
 
 use crate::open::{INVALID, open, page, page_count, page_size};
 use crate::ops::parse_page_spec;
 use crate::worker::Pdf;
+use crate::wire;
 
 const NO_PAGES: &str = "No pages selected \u{2014} page spec matched nothing.";
+pub(crate) const TEXT_TOO_LARGE: &str = "The PDF has too much text to read.";
+pub(crate) const MAX_PAGE_TEXT_UNITS: usize = 1024 * 1024;
+pub(crate) const MAX_TOTAL_TEXT_UNITS: usize = 8 * 1024 * 1024;
+
+pub(crate) fn add_text(total: &mut usize, text: &str) -> Result<(), String> {
+	add_text_units(total, len16(text))
+}
+
+fn add_text_units(total: &mut usize, units: usize) -> Result<(), String> {
+	let Some(next) = total.checked_add(units).filter(|next| *next <= MAX_TOTAL_TEXT_UNITS) else { return Err(TEXT_TOO_LARGE.to_owned()) };
+	*total = next;
+	Ok(())
+}
+
+fn push_units(units: &mut Vec<u16>, boxes: &mut Vec<Option<PdfRect>>, piece: &[u16], at: Option<PdfRect>) -> Result<(), String> {
+	if units.len().saturating_add(piece.len()) > MAX_PAGE_TEXT_UNITS {
+		return Err(TEXT_TOO_LARGE.to_owned());
+	}
+	units.extend_from_slice(piece);
+	boxes.extend(piece.iter().map(|_| at));
+	Ok(())
+}
 
 /// A page's text with `\n` line ends and none at the very end. The text is what pdf.js gave:
 /// only what lies on the page, no spaces before a line end and no blank lines, a line end after a
@@ -20,12 +45,12 @@ pub(crate) fn page_text(page: &PdfPage) -> Result<String, String> {
 /// end the text adds).
 pub(crate) fn page_units(page: &PdfPage) -> Result<(Vec<u16>, Vec<Option<PdfRect>>), String> {
 	let text = page.text().map_err(|_| INVALID.to_owned())?;
+	let characters = usize::try_from(text.len()).map_err(|_| INVALID.to_owned())?;
+	if characters > MAX_PAGE_TEXT_UNITS {
+		return Err(TEXT_TOO_LARGE.to_owned());
+	}
 	let view = page.boundaries().bounding().ok().map(|b| b.bounds);
 	let (mut units, mut boxes) = (Vec::new(), Vec::new());
-	let mut push = |piece: &[u16], at: Option<PdfRect>| {
-		units.extend_from_slice(piece);
-		boxes.extend(piece.iter().map(|_| at));
-	};
 	let mut after_hyphen = false;
 	for c in text.chars().iter() {
 		let bounds = c.loose_bounds().ok();
@@ -50,13 +75,18 @@ pub(crate) fn page_units(page: &PdfPage) -> Result<(Vec<u16>, Vec<Option<PdfRect
 		}
 		// pdfium joins a word split at a line end into one line, and marks its hyphen U+0002.
 		if after_hyphen && !matches!(ch, Ok('\r' | '\n')) {
-			push(&[NEWLINE], None);
+			push_units(&mut units, &mut boxes, &[NEWLINE], None)?;
 		}
 		after_hyphen = c.is_hyphen().unwrap_or(false);
 		match (after_hyphen, ch) {
-			(true, _) => push(&[u16::from(b'-')], bounds),
-			(false, Err(unit)) => push(&[unit], bounds),
-			(false, Ok(ch)) => push(&normalized(ch).map_or_else(|| ch.encode_utf16(&mut [0; 2]).to_vec(), |text| text.encode_utf16().collect()), bounds),
+			(true, _) => push_units(&mut units, &mut boxes, &[u16::from(b'-')], bounds)?,
+			(false, Err(unit)) => push_units(&mut units, &mut boxes, &[unit], bounds)?,
+			(false, Ok(ch)) => push_units(
+				&mut units,
+				&mut boxes,
+				&normalized(ch).map_or_else(|| ch.encode_utf16(&mut [0; 2]).to_vec(), |text| text.encode_utf16().collect()),
+				bounds,
+			)?,
 		}
 	}
 	// pdf.js starts a line only at a visible glyph, so a line of nothing but spaces never shows.
@@ -168,41 +198,62 @@ impl Pdf {
 	/// The text of the pages `page_spec` names (`all`, `1-5`, `1,3,7`, `3`), page by page under
 	/// `--- Page N ---` headings.
 	pub async fn pdf_extract(&self, file: &Path, page_spec: &str) -> Result<String, String> {
+		if self.is_isolated() {
+			return wire::string(self.run_isolated(file, json!({ "operation": "extract", "page_spec": page_spec }), None).await?);
+		}
 		let (file, page_spec) = (file.to_owned(), page_spec.to_owned());
-		self.run(move |pdfium| {
-			let doc = open(pdfium, &file)?;
-			let pages = parse_page_spec(&page_spec, page_count(&doc));
-			if pages.is_empty() {
-				return Ok(NO_PAGES.to_owned());
-			}
-			let mut out = Vec::with_capacity(pages.len() * 2);
-			for number in pages {
-				out.push(format!("--- Page {number} ---"));
-				out.push(page_text(&page(&doc, number)?)?);
-			}
-			Ok(out.join("\n"))
-		})
-		.await
+		self.run_local(move |pdfium| extract(pdfium, &file, &page_spec)).await
 	}
 
 	/// The boxes of the words `find` picks out of page `number`'s text (UTF-16 offsets into
 	/// exactly what `pdf_extract` gives for that page); none when it finds nothing, or the page
 	/// has no text (a scan).
 	pub async fn quote_boxes(&self, file: &Path, number: u32, find: impl FnOnce(&str) -> Option<(usize, usize)> + Send + 'static) -> Result<Vec<QuoteBox>, String> {
+		if self.is_isolated() {
+			let mut find = Some(find);
+			let matcher = Box::new(move |text: &str, _words: &str| find.take().and_then(|find| find(text)));
+			return wire::quote_boxes(self.run_isolated(file, json!({ "operation": "quote_boxes", "page": number }), Some(matcher)).await?);
+		}
 		let file = file.to_owned();
-		self.run(move |pdfium| {
-			let doc = open(pdfium, &file)?;
-			let page = page(&doc, number)?;
-			let (text, boxes) = page_units(&page)?;
-			Ok(find(&from_utf16(&text)).map_or_else(Vec::new, |(start, end)| line_boxes(&page, &boxes, &text, start, end)))
-		})
-		.await
+		self.run_local(move |pdfium| quote_boxes(pdfium, &file, number, find)).await
 	}
+}
+
+pub(crate) fn extract(pdfium: &pdfium_render::prelude::Pdfium, file: &Path, page_spec: &str) -> Result<String, String> {
+	let doc = open(pdfium, file)?;
+	let pages = parse_page_spec(page_spec, page_count(&doc));
+	if pages.is_empty() {
+		return Ok(NO_PAGES.to_owned());
+	}
+	let mut total_text = 0;
+	let mut out = String::new();
+	for number in pages {
+		let text = page_text(&page(&doc, number)?)?;
+		add_text(&mut total_text, &text)?;
+		if !out.is_empty() {
+			out.push('\n');
+		}
+		out.push_str(&format!("--- Page {number} ---\n"));
+		out.push_str(&text);
+	}
+	Ok(out)
+}
+
+pub(crate) fn quote_boxes(
+	pdfium: &pdfium_render::prelude::Pdfium,
+	file: &Path,
+	number: u32,
+	find: impl FnOnce(&str) -> Option<(usize, usize)>,
+) -> Result<Vec<QuoteBox>, String> {
+	let doc = open(pdfium, file)?;
+	let page = page(&doc, number)?;
+	let (text, boxes) = page_units(&page)?;
+	Ok(find(&from_utf16(&text)).map_or_else(Vec::new, |(start, end)| line_boxes(&page, &boxes, &text, start, end)))
 }
 
 #[cfg(test)]
 mod tests {
-	use super::normalized;
+	use super::*;
 
 	#[test]
 	fn normalizes_like_pdfjs() {
@@ -211,5 +262,13 @@ mod tests {
 		assert_eq!(normalized('\u{2007}'), Some(" "));
 		assert_eq!(normalized('a'), None);
 		assert_eq!(normalized('\u{3a9}'), None);
+	}
+
+	#[test]
+	fn cumulative_text_limit_rejects_instead_of_truncating() {
+		let mut total = MAX_TOTAL_TEXT_UNITS - 1;
+		assert_eq!(add_text_units(&mut total, 1), Ok(()));
+		assert_eq!(add_text_units(&mut total, 1), Err(TEXT_TOO_LARGE.to_owned()));
+		assert_eq!(total, MAX_TOTAL_TEXT_UNITS);
 	}
 }

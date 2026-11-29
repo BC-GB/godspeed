@@ -5,7 +5,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gs_agent::subagents::runner::KeptPages;
-use gs_files::fingerprint::fingerprint_file;
 
 use super::files::{file_in};
 use super::pipeline::reindex_kept_pages;
@@ -15,27 +14,21 @@ use gs_core::spaces::file_state::FileStatus;
 use crate::App;
 use crate::app::reading_pages::is_pdf;
 
-/// The ready space PDF at `path` (through any link to it) whose content is still the version it
-/// was read as, with that version's kept pages.
-pub(crate) async fn kept_pages_at(app: &App, path: &Path) -> Option<KeptPages> {
-	let wanted = tokio::fs::canonicalize(path).await.ok()?;
-	for record in app.stores.spaces.list_space_records() {
-		for file in record["files"].items() {
-			let fp = file["contentFp"].str_or_empty();
-			if FileStatus::of(file) != Some(FileStatus::Ready) || fp.is_empty() || !is_pdf(Path::new(file["name"].str_or_empty())) {
-				continue;
-			}
-			let Some(abs) = space_file_path(app, &record, file) else { continue };
-			// Names first: only a same-named file is looked up on disk, which can hang on a paused Drive.
-			if Path::new(&abs).file_name() != wanted.file_name() || tokio::fs::canonicalize(&abs).await.ok().as_ref() != Some(&wanted) {
-				continue;
-			}
-			if fingerprint_file(&wanted).await.ok().as_deref() != Some(fp) {
-				return None;
-			}
-			let (space_id, file_id) = (record["id"].str_or_empty(), file["id"].str_or_empty());
-			return Some(KeptPages { space_id: space_id.to_owned(), file_id: file_id.to_owned(), fp: fp.to_owned(), pages: read_kept_pages(app, space_id, file_id, fp) });
+/// The ready PDF in this lesson's space with the same fingerprint as the input snapshot.
+pub(crate) async fn kept_pages_at(app: &App, space_id: &str, path: &Path, fingerprint: &str) -> Option<KeptPages> {
+	let record = app.stores.spaces.get_space(space_id)?;
+	for file in record["files"].items() {
+		let fp = file["contentFp"].str_or_empty();
+		if FileStatus::of(file) != Some(FileStatus::Ready) || fp.is_empty() || fp != fingerprint || !is_pdf(Path::new(file["name"].str_or_empty())) {
+			continue;
 		}
+		let Some(abs) = space_file_path(app, &record, file) else { continue };
+		let abs = Path::new(&abs);
+		if abs.file_name() != path.file_name() || tokio::fs::canonicalize(abs).await.ok().map(gs_base::fsx::without_long_prefix).as_deref() != Some(path) {
+			continue;
+		}
+		let file_id = file["id"].str_or_empty();
+		return Some(KeptPages { space_id: space_id.to_owned(), file_id: file_id.to_owned(), fp: fp.to_owned(), pages: read_kept_pages(app, space_id, file_id, fp) });
 	}
 	None
 }

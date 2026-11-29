@@ -65,8 +65,6 @@ pub async fn front(State(access): State<Access>, mut req: Request, next: Next) -
 		Target::Route { path, query } => (path, query),
 	};
 	if !access.allows(&path, req.headers()) {
-		// Next took the whole body before its proxy refused; a refusal mid-upload resets the client.
-		reply::read_body(req.into_body()).await;
 		return refused();
 	}
 	if paths::decoded_segments(&path).is_none() {

@@ -2,6 +2,7 @@
 //! caption cleanup. No model here. Also which files count as readable at all.
 
 use std::collections::HashMap;
+use std::fs::File;
 use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -14,8 +15,9 @@ use gs_pdf::worker::Pdf;
 use parking_lot::Mutex;
 
 use crate::epub::epub_text;
-use crate::ioerr::read_file;
+use crate::ioerr::{open_failed, read_opened_limited};
 use crate::office::office_text;
+use crate::{EXTRACTED_TEXT_LIMIT, MAX_EXTRACTED_TEXT_BYTES};
 
 /// How much of a file with no extension is checked for being text.
 const TEXT_SNIFF_BYTES: usize = 8192;
@@ -67,14 +69,14 @@ pub async fn file_to_text(pdf: &Pdf, file: &Path) -> Result<String, FileTextErro
 	let failed = FileTextError::Failed;
 	// No extension: only ever added after looks_like_text said it is text.
 	if ext.is_empty() || plain_text_extensions().any(|e| e == ext) {
-		return read_file(file).map(|bytes| from_utf8_lossy(&bytes)).map_err(failed);
+		return read_extracted_text(file).map_err(failed);
 	}
 	if is_transcript_file(&name) {
-		return read_file(file).map(|bytes| transcript_to_text(&from_utf8_lossy(&bytes))).map_err(failed);
+		return read_extracted_text(file).map(|text| transcript_to_text(&text)).map_err(failed);
 	}
 	// Page-headed ("--- Page N ---"): the headings keep the extractor oriented in long readings.
 	if ext == ".pdf" {
-		return pdf.text(file).await.map_err(failed);
+		return pdf.text(file).await.and_then(limit_extracted_text).map_err(failed);
 	}
 	if is_office_file(&name) {
 		return office_text(file).map_err(failed);
@@ -86,6 +88,22 @@ pub async fn file_to_text(pdf: &Pdf, file: &Path) -> Result<String, FileTextErro
 		return Err(FileTextError::NeedsTranscript);
 	}
 	Err(failed(format!("Unsupported file type: {ext}")))
+}
+
+/// Refuses extracted text that would exceed a single source's budget.
+pub fn limit_extracted_text(text: String) -> Result<String, String> {
+	if text.len() > MAX_EXTRACTED_TEXT_BYTES { Err(EXTRACTED_TEXT_LIMIT.to_owned()) } else { Ok(text) }
+}
+
+/// A bounded UTF-8 read for plain source files, raw captions, and cached text.
+pub fn read_extracted_text(file: &Path) -> Result<String, String> {
+	read_opened_text(File::open(file).map_err(|err| open_failed(&err, file))?)
+}
+
+/// Reads bounded UTF-8 from a handle already approved by the caller.
+pub fn read_opened_text(file: File) -> Result<String, String> {
+	let bytes = read_opened_limited(file, MAX_EXTRACTED_TEXT_BYTES as u64, EXTRACTED_TEXT_LIMIT)?;
+	limit_extracted_text(from_utf8_lossy(&bytes))
 }
 
 /// True when these bytes (a file's start) read as UTF-8 text: no NUL byte and nothing that isn't
@@ -113,8 +131,8 @@ pub struct TextChecks {
 impl TextChecks {
 	/// None when the file couldn't be checked (a read error, Drive offline): that says nothing
 	/// about it being text.
-	pub fn file_looks_like_text(&self, file: &Path) -> Option<bool> {
-		let meta = std::fs::metadata(file).ok()?;
+	pub(crate) fn opened_looks_like_text(&self, file: &Path, opened: File) -> Option<bool> {
+		let meta = opened.metadata().ok()?;
 		let stamp = (meta.modified().ok()?, meta.len());
 		if let Some(&(time, size, text)) = self.known.lock().get(file)
 			&& (time, size) == stamp
@@ -122,7 +140,7 @@ impl TextChecks {
 			return Some(text);
 		}
 		let mut head = Vec::new();
-		std::fs::File::open(file).ok()?.take(TEXT_SNIFF_BYTES as u64).read_to_end(&mut head).ok()?;
+		opened.take(TEXT_SNIFF_BYTES as u64).read_to_end(&mut head).ok()?;
 		let text = looks_like_text(&head);
 		self.known.lock().insert(file.to_owned(), (stamp.0, stamp.1, text));
 		Some(text)

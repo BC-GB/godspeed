@@ -1,5 +1,5 @@
-//! The requests behind a sheet's chat: a message is kept, then the agent answers it, maybe with a
-//! new PDF (kept as the newest version) and rules.
+//! The requests behind a sheet's chat: a message is kept, then the agent answers with a draft or
+//! an explanation and any new rules.
 
 use std::sync::Arc;
 
@@ -12,11 +12,10 @@ use gs_base::tasks::detach;
 use gs_base::text::{len16, trim};
 use gs_base::time::iso_now;
 use gs_core::messages::attachments::{ChatAttachment, is_pdf_type};
-use gs_core::study::cheat_sheet::{PROMPT_MAX, cheat_sheet_request_text, current_version, new_cheat_sheet, region_problem, with_message, with_rules, with_version, without_rule};
+use gs_core::study::cheat_sheet::{PROMPT_MAX, cheat_sheet_request_text, new_cheat_sheet, region_problem, with_message, with_rules, without_rule};
 use gs_engine::turn::abort::Abort;
 use gs_json::{Json, json};
 
-use super::cheat_sheet_pdf::take_sheet_pdf;
 use super::context::{Context, Saved, context_for, read_saved, sheet_now};
 use super::files::{files_for_agent, keep_files};
 use super::folder::working_folder;
@@ -24,7 +23,6 @@ use super::{BUSY, Failed, NEWER, Running, changed};
 use crate::outcome::{Outcome, Stop, refuse};
 use crate::App;
 use crate::app::open_page::agent_open_page;
-use crate::jobs::asks::{AskedOn, approve_on};
 use crate::jobs::job_agent::job_agent;
 use crate::spaces::citations::check_cites;
 use crate::spaces::space_search::space_search;
@@ -36,8 +34,8 @@ pub struct AskInput {
 	pub region: Option<Json>,
 }
 
-/// A message in the sheet's chat: kept, then the agent answers it. Pictures go to the agent as
-/// pictures, PDFs as a note with their path.
+/// A message in the sheet's chat: kept, then the agent answers it with any learner attachments as
+/// reference material.
 pub fn ask(app: &Arc<App>, space_id: &str, deadline_id: &str, input: AskInput) -> Outcome<()> {
 	let text = trim(&input.text);
 	let attachments = input.attachments.unwrap_or_default();
@@ -133,12 +131,12 @@ fn start_run(app: &Arc<App>, ctx: &Context, message_id: &str) -> Outcome<()> {
 	if matches!(ctx.saved, Saved::Newer) {
 		return refuse(409, NEWER);
 	}
-	let folder = sheet_now(app, ctx).and_then(|sheet| working_folder(app, ctx, &sheet)).map_err(|e| Stop::Refuse(500, format!("Couldn't make the cheat sheet's folder: {e}")))?;
-	// Saved now, so a retry or a renamed deadline keeps the same folder.
-	if folder.sheet["folder"].as_str() != ctx.saved.folder() {
-		app.stores.cheat_sheets.write_cheat_sheet(&ctx.space_id, &folder.sheet)?;
+	let sheet = sheet_now(app, ctx).and_then(|sheet| working_folder(app, ctx, sheet)).map_err(|e| Stop::Refuse(500, format!("Couldn't make the cheat sheet's folder: {e}")))?;
+	// A learner can add a PDF to the same folder after a retry or a deadline rename.
+	if sheet["folder"].as_str() != ctx.saved.folder() {
+		app.stores.cheat_sheets.write_cheat_sheet(&ctx.space_id, &sheet)?;
 	}
-	let messages = folder.sheet["messages"].items();
+	let messages = sheet["messages"].items();
 	let index = messages.iter().position(|m| m["id"].as_str() == Some(message_id));
 	let Some((index, message)) = index.map(|i| (i, &messages[i])).filter(|(_, m)| m["role"].as_str() == Some("you")) else { return refuse(409, "That message is gone.") };
 	let abort = Abort::new();
@@ -152,40 +150,37 @@ fn start_run(app: &Arc<App>, ctx: &Context, message_id: &str) -> Outcome<()> {
 		"date": ctx.deadline.date,
 		"spaceNotes": ctx.space_notes,
 		"infoFiles": ctx.info_files,
-		"rules": folder.sheet["rules"],
+		"rules": sheet["rules"],
 		"topics": ctx.topics,
 		"mistakes": ctx.mistakes,
-		"folder": { "path": folder.path.to_string_lossy(), "files": folder.files },
-		"versions": folder.sheet["versions"],
+		"versions": sheet["versions"],
 		"earlier": &messages[..index],
 		"message": message,
 	}));
-	let parts = files_for_agent(app, &ctx.space_id, &id, message["files"].items());
-	let prompt = if parts.is_empty() { Json::from(text) } else { Json::from([vec![json!({ "type": "text", "text": text })], parts].concat()) };
-	let (task_app, folder_path) = (app.clone(), folder.path.clone());
-	let request = SheetRequest {
+	let files = message["files"].items().to_vec();
+	let mut request = SheetRequest {
 		title,
-		prompt,
+		prompt: Json::from(text),
 		lookups: [search_tools(space_search(app, &ctx.space_id, false)), vec![open_page_tool(agent_open_page(app)).into_arc()]].concat(),
 		check_text: Box::new({
 			let app = app.clone();
-			// Cheat sheets are not asked to quote: a quote that does not hold is dropped quietly.
 			move |text| {
 				let checked = check_cites(&app, text);
 				(checked.text, checked.removed)
 			}
 		}),
-		take_pdf: Box::new(move |path| {
-			let (app, folder) = (task_app.clone(), folder_path.clone());
-			Box::pin(async move { take_sheet_pdf(&app, &folder, &path).await })
-		}),
-		folder: folder.path.clone(),
-		approve: approve_on(app, AskedOn::Sheet(id.clone())),
 		signal: abort.clone(),
 	};
-	let answer = Answer { app: app.clone(), space_id: ctx.space_id.clone(), deadline_id: id, message_id: message_id.to_owned(), asked: message["text"].str_or_empty().to_owned() };
+	let answer = Answer { app: app.clone(), space_id: ctx.space_id.clone(), deadline_id: id, message_id: message_id.to_owned() };
 	detach("cheat-sheet", async move {
 		let _end = RunEnd { app: answer.app.clone(), deadline_id: answer.deadline_id.clone() };
+		let parts = files_for_agent(&answer.app, &answer.space_id, &answer.deadline_id, &files).await;
+		if !parts.is_empty() {
+			request.prompt = Json::from([vec![json!({ "type": "text", "text": request.prompt })], parts].concat());
+		}
+		if abort.is_aborted() {
+			return;
+		}
 		let done = match reply_on_sheet(job_agent(&answer.app).as_ref(), request).await {
 			Ok(reply) => keep_reply(&answer, reply),
 			Err(err) => Err(err.to_string()),
@@ -207,38 +202,25 @@ struct Answer {
 	space_id: String,
 	deadline_id: String,
 	message_id: String,
-	/// The message the agent answers.
-	asked: String,
 }
 
-/// Writes the agent's answer: the PDF as the newest version, the new rules, the reply.
+/// Keeps the draft or answer with the learner's rules.
 fn keep_reply(answer: &Answer, reply: SheetReply) -> Result<(), String> {
-	let Answer { app, space_id, deadline_id, asked, .. } = answer;
+	let Answer { app, space_id, deadline_id, .. } = answer;
 	let _guard = app.locks.lock(LockKey::Space(space_id));
 	let at = iso_now();
 	let store = &app.stores.cheat_sheets;
-	let mut sheet = match read_saved(app, space_id, deadline_id)? {
+	let sheet = match read_saved(app, space_id, deadline_id)? {
 		Saved::Sheet(sheet) => sheet,
-		_ => new_cheat_sheet(deadline_id, &at),
+		Saved::None => new_cheat_sheet(deadline_id, &at),
+		Saved::Newer => return Err(NEWER.to_owned()),
 	};
-	let mut version = None;
-	if let Some(pdf) = &reply.pdf {
-		let (next, dropped) = with_version(&sheet, &json!({ "prompt": asked, "at": at, "pages": pdf.pages, "file": pdf.file }));
-		let n = current_version(&next).and_then(|v| v["n"].as_f64()).unwrap_or(1.0);
-		store.save_sheet_pdf(space_id, deadline_id, n, &pdf.bytes)?;
-		store.remove_sheet_pdfs(space_id, deadline_id, &dropped)?;
-		sheet = next;
-		version = Some(n);
-	}
 	let (kept, added) = with_rules(&sheet, &reply.rules, &at);
 	let mut message = gs_json::Obj::new();
 	message.insert("id", uuid());
 	message.insert("role", "agent");
 	message.insert("text", reply.text);
 	message.insert("at", at.as_str());
-	if let Some(n) = version {
-		message.insert("version", n);
-	}
 	if !added.is_empty() {
 		message.insert("rules", added);
 	}

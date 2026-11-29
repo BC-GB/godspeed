@@ -143,9 +143,9 @@ export function PluginsSection() {
 							agentName={agentName}
 							busy={busy}
 							adding={running?.startsWith("listed:") ? running.slice(7) : null}
-							failed={problem?.at.startsWith("listed:") ? problem.at.slice(7) : null}
+								failed={problem?.at.startsWith("listed:") ? { id: problem.at.slice(7), text: problem.text } : null}
 							folderError={problem?.at === "add" ? problem.text : null}
-							onAdd={(entry) => void run(`listed:${entry.id}`, async () => ((await added(await installListed(entry.id))) === null ? null : `${entry.name} couldn't be added.`))}
+								onAdd={(entry) => void run(`listed:${entry.id}`, async () => added(await installListed(entry)))}
 							onChoose={pickFolder && chooseFolder}
 						/>
 					) : !picked ? (
@@ -164,7 +164,7 @@ export function PluginsSection() {
 							updating={running === "update"}
 							error={problem?.at === "sheet" || problem?.at === "update" ? problem.text : null}
 							onChange={(change) => void run("sheet", async () => keep(await changePlugin(picked.id, change)))}
-							onUpdate={update ? () => void run("update", async () => (keep(await installListed(picked.id)) === null ? null : `${picked.manifest.name} couldn't be updated.`)) : undefined}
+								onUpdate={update ? () => void run("update", async () => keep(await installListed(update))) : undefined}
 							onRemove={() => void run("sheet", () => remove(picked.id))}
 						/>
 					) : (

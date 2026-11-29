@@ -1,4 +1,4 @@
-//! A plugin's zip from GitHub: one tag of one repository, read into memory with a size cap so a
+//! A plugin's zip from GitHub: one commit of one repository, read into memory with a size cap so a
 //! huge or endless answer stops early.
 
 use gs_base::clock;
@@ -8,9 +8,9 @@ use crate::http;
 /// How long the server may stay silent before or between pieces of the body.
 const SILENCE_LIMIT_MS: i64 = 60_000;
 
-/// The zip GitHub builds for a tag.
-pub fn tag_zip_url(owner: &str, repo: &str, tag: &str) -> String {
-	format!("https://codeload.github.com/{owner}/{repo}/zip/refs/tags/{tag}")
+/// The zip GitHub builds for a full Git commit ID.
+pub fn commit_zip_url(owner: &str, repo: &str, commit: &str) -> String {
+	format!("https://codeload.github.com/{owner}/{repo}/zip/{commit}")
 }
 
 /// The bytes at `url`, or why not: a status that is not 2xx, a body over `max_bytes`, a cut.
@@ -44,8 +44,9 @@ mod tests {
 	use crate::test_server::{Route, serve};
 
 	#[test]
-	fn a_tag_s_zip_lives_on_codeload() {
-		assert_eq!(tag_zip_url("808arc", "meme-plugin", "v0.2.0"), "https://codeload.github.com/808arc/meme-plugin/zip/refs/tags/v0.2.0");
+	fn a_commit_s_zip_lives_on_codeload() {
+		let commit = "0123456789abcdef0123456789abcdef01234567";
+		assert_eq!(commit_zip_url("808arc", "meme-plugin", commit), format!("https://codeload.github.com/808arc/meme-plugin/zip/{commit}"));
 	}
 
 	#[tokio::test]

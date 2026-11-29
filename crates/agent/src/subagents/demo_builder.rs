@@ -28,8 +28,8 @@ interactive teaching instrument and deliver a single self-contained HTML documen
 see the lesson; the brief is all you know.
 
 Runtime contract (document runs in a sandboxed iframe, sandbox="allow-scripts", opaque origin):
-- Single file. Vanilla JS + Canvas 2D or SVG. CDN imports (e.g. a plotting or math library) allowed
-  when they genuinely help, but prefer dependency-free; a failed CDN import is your failure.
+- Single offline file. Use inline JS and CSS, Canvas 2D, SVG, or embedded assets. Network requests,
+  remote links and resources, and external dependencies are unavailable.
 - NO localStorage, sessionStorage or document.cookie: the sandbox makes them throw.
 - Parent sizes the iframe to document height automatically; build normal flowing layout. Demo fills
   the width and sizes its own height sensibly.

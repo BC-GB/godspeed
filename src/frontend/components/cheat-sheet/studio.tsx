@@ -132,7 +132,7 @@ function Studio({
 			)}
 			<ErrorLine error={failed} className="shrink-0 px-8 pt-3 text-ui text-ans-wrong" />
 			<div className="min-h-0 flex-1">
-				<JobFrame doing={view.running ? (current ? "changing your sheet" : "making your sheet") : null}>
+				<JobFrame doing={view.running ? "working on your request" : null}>
 					{/* Side by side where both fit; in less room the sheet is over its chat. */}
 					<div className="@container flex h-full flex-col">
 						<div className="flex min-h-0 flex-1 flex-col gap-6 px-8 pt-6 pb-7 @[768px]:flex-row">
@@ -146,6 +146,7 @@ function Studio({
 										<div className="flex w-full max-w-[520px] flex-col gap-[18px]">
 											<h2 className="text-3xl leading-title text-ink">What do you want on your cheat sheet?</h2>
 											<p className="text-item text-ink-2">{emptyChatLine(false)}</p>
+											{!view.sheet.folder && <p className="text-ui text-ink-2">Export your draft as a PDF to add it to this canvas.</p>}
 											{quiet && chat}
 											{view.sheet.olderFormat && !view.running && <OlderSheet onRemake={() => void remakeSheet(spaceId, deadlineId).then(setFailed)} />}
 										</div>

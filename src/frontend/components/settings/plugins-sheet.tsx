@@ -157,7 +157,7 @@ export function AddSheet({
 	/** The entry whose add runs. */
 	adding: string | null;
 	/** The entry whose add failed. */
-	failed: string | null;
+	failed: { id: string; text: string } | null;
 	folderError: string | null;
 	onAdd: (entry: ListedPlugin) => void;
 	onChoose?: () => void;
@@ -173,7 +173,7 @@ export function AddSheet({
 								{adding === entry.id ? "Adding…" : "Add"}
 							</button>
 						</SettingsRow>
-						<ErrorLine error={failed === entry.id ? `${entry.name} couldn't be added.` : null} data-testid="plugin-error" className={ERROR_LINE} />
+						<ErrorLine error={failed?.id === entry.id ? failed.text : null} data-testid="plugin-error" className={ERROR_LINE} />
 					</div>
 				))}
 				{onChoose && (

@@ -104,7 +104,7 @@ Read only: `{ facts: [{ name, statement }], lessons: [{ id, title, kind, updated
 
 ### Opening a link
 
-`ui/open-link` with `{ url }` opens an `http` or `https` link in the learner's browser, only while the plugin's page has focus. Otherwise `-32000`, "godspeed opens a link only after a click in the plugin."
+`ui/open-link` with `{ url }` requests an HTTPS link to an exact host in the manifest's `network` list, on the default port and without credentials. A focused plugin can ask godspeed to show the full address. The browser opens it after the learner chooses Open in browser in godspeed. An invalid address returns `-32602`. A request declined or dismissed by the host or the learner returns `-32000`.
 
 ## What godspeed sends by itself
 
@@ -120,7 +120,7 @@ The result of `ui/initialize` holds:
 |---|---|
 | `protocolVersion` | `"2026-01-26"`. |
 | `hostInfo` | `{ name: "godspeed", version }`. |
-| `hostCapabilities` | `{ openLinks: {}, serverTools: {} }`. |
+| `hostCapabilities` | `{ serverTools: {} }`, with `openLinks: {}` when the manifest declares network hosts. |
 | `hostContext.theme` | `"light"` or `"dark"`, as the app at page start. Always `"dark"` in a lesson's window (made of the top bar). |
 | `hostContext.styles.variables` | The CSS variables below, as text. |
 | `hostContext.styles.css.fonts` | `@font-face` rules for the fonts in `--font-sans`. |

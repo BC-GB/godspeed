@@ -7,11 +7,11 @@ use gs_base::{locale, time};
 use gs_core::contracts::space::compare_deadlines;
 use gs_core::spaces::problem_list::with_problem_lists;
 use gs_core::spaces::today_note::local_day;
+use gs_files::text::read_opened_text;
 use gs_json::{Json, json};
 use gs_store::spaces::SpaceError;
 
 use super::files::file_in;
-use super::space_card::space_file_path;
 use super::{SpaceFailure, SpaceOutcome, fail, no_space};
 use crate::App;
 use crate::mocks::mocks::remove_deadline_mocks;
@@ -66,7 +66,7 @@ pub fn deadline_about(app: &App, space_id: &str, deadline_id: &str) -> Option<Js
 	let record = app.stores.spaces.get_space(space_id)?;
 	let deadline = record["deadlines"].as_arr()?.iter().find(|d| d["id"].as_str() == Some(deadline_id))?;
 	let file = file_in(&record, deadline["aboutFileId"].as_str()?)?;
-	let text = std::fs::read_to_string(space_file_path(app, &record, file)?).ok().filter(|t| !t.trim().is_empty())?;
+	let text = read_opened_text(super::file_source::open_space_file(app, &record, file).ok()?).ok().filter(|t| !t.trim().is_empty())?;
 	Some(json!({ "fileId": file["id"], "name": file["name"], "text": text }))
 }
 

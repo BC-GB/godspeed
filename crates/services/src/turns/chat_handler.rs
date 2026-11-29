@@ -15,7 +15,7 @@ use gs_base::locks::LockKey;
 use gs_base::{ids, time};
 use gs_core::contracts::chat::{ChatKind, TALK_CHAT_ID, extracts_facts};
 use gs_core::messages::app_notes::app_note_for;
-use gs_core::messages::attachments::{ChatAttachment, PdfReader};
+use gs_core::messages::attachments::ChatAttachment;
 use gs_core::messages::input_events::{About, ChatInput, ChatInputError, TurnInput, input_appends};
 use gs_core::messages::native_messages::{dangling_question_of, has_probe_done, is_side_turn, retry_context};
 use gs_core::messages::role::Role;
@@ -33,7 +33,7 @@ use gs_engine::turn::ui_stream::{SettleError, TurnSpec, run_pi_turn};
 use gs_json::{Json, json, stringify};
 use parking_lot::Mutex;
 
-use super::attachments::{AttachmentError, store_attachments};
+use super::attachments::{AttachmentError, attachment_context, chat_attachments};
 use super::compaction::{CompactionDeps, ensure_compacted, kick_compaction, summarize_at_tokens};
 use super::dismissal_park::apply_parked_dismissal;
 use super::homework::due_today_line_for;
@@ -153,24 +153,19 @@ async fn run(app: &Arc<App>, chat_id: &str, input: TurnInput) -> ChatReply {
 		return ChatReply::error(404, TALK_REPLACED);
 	}
 	let Some(record) = app.stores.chats.get_chat(chat_id) else { return ChatReply::error(404, "Unknown chat") };
+	let talk = ChatKind::of(&record) == ChatKind::Talk;
 	let talks = matches!(input, TurnInput::Steers(_) | TurnInput::Chat(ChatInput::Text { about: None, .. } | ChatInput::Continue));
-	if ChatKind::of(&record) == ChatKind::Talk && !talks {
+	if talk && !talks {
 		return ChatReply::error(400, TALK_TAKES_TEXT);
 	}
 
 	// The learner's files first: nothing may run between the record read below and the
 	// write-ahead.
-	let mut attachments = Vec::new();
-	if let Some(files) = input_files(&input) {
-		let mut save = |name: &str, bytes: &[u8]| app.stores.chats.save_attachment(chat_id, name, bytes).map(|p| p.to_string_lossy().into_owned());
-		// The panel's chat has no pdf tool of godspeed's.
-		let reader = if ChatKind::of(&record) == ChatKind::Talk { PdfReader::OwnTools } else { PdfReader::PdfTool };
-		match store_attachments(files, reader, &mut save) {
-			Ok(parts) => attachments = parts,
-			Err(AttachmentError::Input(err)) => return ChatReply::error(400, &err.0),
-			Err(AttachmentError::Save(err)) => return ChatReply::thrown(err),
-		}
-	}
+	let attachments = match chat_attachments(app, chat_id, input_files(&input), talk).await {
+		Ok(parts) => parts,
+		Err(AttachmentError::Input(err)) => return ChatReply::error(400, &err.0),
+		Err(AttachmentError::Save(err)) => return ChatReply::thrown(err),
+	};
 	let effective = match app.stores.settings.effective_settings() {
 		Ok(effective) => effective,
 		Err(err) => return ChatReply::thrown(err),
@@ -347,7 +342,7 @@ fn start_turn(app: &Arc<App>, chat_id: &str, input: &TurnInput, effective: &Json
 	let runtime = agents::runtime(app);
 	let agent = runtime.agent();
 	let setup = if talk {
-		talk_setup(app, agent)
+		talk_setup(app, agent, chat_id)
 	} else {
 		let teaching = has_probe_done(&merged);
 		lesson_setup(app, &record, effective, LessonTurn { chat_id: chat_id.to_owned(), teaching, side_turn, call_check: study.then(|| study_call_check(app, chat_id)) })
@@ -362,7 +357,7 @@ fn start_turn(app: &Arc<App>, chat_id: &str, input: &TurnInput, effective: &Json
 		tools: setup.host.specs(),
 		prompt: setup.prompt,
 		stored: record["agentSession"].clone(),
-		messages: context.clone(),
+		messages: attachment_context(&context, talk).into_owned(),
 		fresh,
 		notes: if talk { None } else { take_notes(app, chat_id) },
 		opening: talk.then(|| talk_opening(app)),

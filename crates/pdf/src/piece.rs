@@ -4,12 +4,14 @@
 use std::path::Path;
 
 use gs_json::lone::from_utf16;
+use gs_json::json;
 use pdfium_render::prelude::{PdfDocument, PdfPage, PdfRect, PdfRenderConfig};
 
 use crate::open::{open, page, page_count, page_size};
 use crate::render::PageCrop;
 use crate::text::{NEWLINE, QuoteBox, line_boxes, page_units};
 use crate::worker::Pdf;
+use crate::wire;
 
 /// The pages a piece may run over.
 const MAX_PAGES: u32 = 4;
@@ -201,47 +203,59 @@ impl Pdf {
 	/// words `ends`, looked for after it on that page and then on the next ones; without them, or
 	/// when they are not found, it ends with its page. `find` gives where words sit in a text, as
 	/// UTF-16 offsets.
-	pub async fn find_piece(&self, file: &Path, number: u32, starts: String, ends: Option<String>, find: impl Fn(&str, &str) -> Option<(usize, usize)> + Send + 'static) -> Result<Found, String> {
+	pub async fn find_piece(&self, file: &Path, number: u32, starts: String, ends: Option<String>, find: impl FnMut(&str, &str) -> Option<(usize, usize)> + Send + 'static) -> Result<Found, String> {
+		if self.is_isolated() {
+			let request = json!({ "operation": "find_piece", "page": number, "starts": starts, "ends": ends });
+			return wire::found(self.run_isolated(file, request, Some(Box::new(find))).await?);
+		}
 		let file = file.to_owned();
-		self.run(move |pdfium| {
-			let doc = open(pdfium, &file)?;
-			let first = page(&doc, number)?;
-			let (text, boxes) = page_units(&first)?;
-			let whole = from_utf16(&text);
-			if whole.chars().filter(|c| !c.is_whitespace()).count() < SCAN_UNITS {
-				return Ok(Found::Scan { aspect: aspect_of(&first) });
-			}
-			let missing = || Found::Missing(whole.lines().take(MISSING_LINES).map(|line| line.chars().take(MISSING_LINE_UNITS).collect()).collect());
-			let Some((s0, s1)) = find(&whole, &starts) else { return Ok(missing()) };
-			let Some(start) = line_boxes(&first, &boxes, &text, s0, s1).into_iter().next() else { return Ok(missing()) };
-			let look = Look::at(&first)?;
-			let aspect = aspect_of(&first);
-			let part = |crop: Option<PageCrop>, page: u32| crop.map(|crop| PiecePart { page, crop, aspect });
-			let end_here = ends.as_deref().and_then(|ends| find(&from_utf16(&text[s1..]), ends)).map(|(e0, e1)| (e0 + s1, e1 + s1));
-			if let Some((e0, e1)) = end_here {
-				let said = from_utf16(&text[s0..e0]).trim_end().to_owned();
-				let labels = part_labels(&lines_of(&first, number, &text, &boxes, s0, e0));
-				let below = line_boxes(&first, &boxes, &text, e0, e1).into_iter().next().filter(|end| end.y > start.y);
-				let cut = below.and_then(|end| part(look.crop(start.y, end.y, false, false), number));
-				return Ok(Found::Piece(match cut {
-					Some(cut) => Piece { parts: vec![cut], text: said, labels, mark: None },
-					// The next thing is printed above this one: columns, which a cut across can't follow.
-					None => Piece { parts: vec![PiecePart { page: number, crop: PageCrop::WHOLE, aspect }], text: said, labels, mark: Some(start) },
-				}));
-			}
-			let Some(own) = part(look.crop(start.y, 1.0, false, true), number) else { return Ok(missing()) };
-			let mut lines = lines_of(&first, number, &text, &boxes, s0, text.len());
-			let mut piece = Piece { parts: vec![own], text: from_utf16(&text[s0..]), labels: Vec::new(), mark: None };
-			if let Some(more) = ends.as_deref().and_then(|ends| run_on(&doc, number, ends, &find).transpose()).transpose()? {
-				piece.parts.extend(more.parts);
-				piece.text = [piece.text, more.text].join("\n").trim_end().to_owned();
-				lines.extend(more.lines);
-			}
-			piece.labels = part_labels(&lines);
-			Ok(Found::Piece(piece))
-		})
-		.await
+		self.run_local(move |pdfium| find_piece(pdfium, &file, number, starts, ends, find)).await
 	}
+}
+
+pub(crate) fn find_piece(
+	pdfium: &pdfium_render::prelude::Pdfium,
+	file: &Path,
+	number: u32,
+	starts: String,
+	ends: Option<String>,
+	mut find: impl FnMut(&str, &str) -> Option<(usize, usize)>,
+) -> Result<Found, String> {
+	let doc = open(pdfium, file)?;
+	let first = page(&doc, number)?;
+	let (text, boxes) = page_units(&first)?;
+	let whole = from_utf16(&text);
+	if whole.chars().filter(|c| !c.is_whitespace()).count() < SCAN_UNITS {
+		return Ok(Found::Scan { aspect: aspect_of(&first) });
+	}
+	let missing = || Found::Missing(whole.lines().take(MISSING_LINES).map(|line| line.chars().take(MISSING_LINE_UNITS).collect()).collect());
+	let Some((s0, s1)) = find(&whole, &starts) else { return Ok(missing()) };
+	let Some(start) = line_boxes(&first, &boxes, &text, s0, s1).into_iter().next() else { return Ok(missing()) };
+	let look = Look::at(&first)?;
+	let aspect = aspect_of(&first);
+	let part = |crop: Option<PageCrop>, page: u32| crop.map(|crop| PiecePart { page, crop, aspect });
+	let end_here = ends.as_deref().and_then(|ends| find(&from_utf16(&text[s1..]), ends)).map(|(e0, e1)| (e0 + s1, e1 + s1));
+	if let Some((e0, e1)) = end_here {
+		let said = from_utf16(&text[s0..e0]).trim_end().to_owned();
+		let labels = part_labels(&lines_of(&first, number, &text, &boxes, s0, e0));
+		let below = line_boxes(&first, &boxes, &text, e0, e1).into_iter().next().filter(|end| end.y > start.y);
+		let cut = below.and_then(|end| part(look.crop(start.y, end.y, false, false), number));
+		return Ok(Found::Piece(match cut {
+			Some(cut) => Piece { parts: vec![cut], text: said, labels, mark: None },
+			// The next thing is printed above this one: columns, which a cut across can't follow.
+			None => Piece { parts: vec![PiecePart { page: number, crop: PageCrop::WHOLE, aspect }], text: said, labels, mark: Some(start) },
+		}));
+	}
+	let Some(own) = part(look.crop(start.y, 1.0, false, true), number) else { return Ok(missing()) };
+	let mut lines = lines_of(&first, number, &text, &boxes, s0, text.len());
+	let mut piece = Piece { parts: vec![own], text: from_utf16(&text[s0..]), labels: Vec::new(), mark: None };
+	if let Some(more) = ends.as_deref().and_then(|ends| run_on(&doc, number, ends, &mut find).transpose()).transpose()? {
+		piece.parts.extend(more.parts);
+		piece.text = [piece.text, more.text].join("\n").trim_end().to_owned();
+		lines.extend(more.lines);
+	}
+	piece.labels = part_labels(&lines);
+	Ok(Found::Piece(piece))
 }
 
 /// What a piece has on the pages after its first.
@@ -253,7 +267,7 @@ struct RunOn {
 
 /// The rest of a piece on the pages after `number`, up to the words `ends`. None when the words
 /// are on none of the pages a piece may run over.
-fn run_on(doc: &PdfDocument, number: u32, ends: &str, find: &impl Fn(&str, &str) -> Option<(usize, usize)>) -> Result<Option<RunOn>, String> {
+fn run_on(doc: &PdfDocument, number: u32, ends: &str, find: &mut impl FnMut(&str, &str) -> Option<(usize, usize)>) -> Result<Option<RunOn>, String> {
 	let (mut parts, mut said, mut lines) = (Vec::new(), Vec::new(), Vec::new());
 	for next in number + 1..=(number + MAX_PAGES - 1).min(page_count(doc)) {
 		let page = page(doc, next)?;

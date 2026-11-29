@@ -14,6 +14,7 @@ export function folderStatusLine(folder: string, status: FolderStatus, now: numb
 	if (status.problem === "not-responding") {
 		return { text: drive ? "Google Drive isn't responding. It may be paused or offline. Your files stay." : "This folder isn't responding. Your files stay.", warn: true };
 	}
+	if (status.problem === "reselect") return { text: "Select the linked folder again. Your files stay.", warn: true };
 	if (status.problem === "empty") return { text: drive ? "Google Drive is starting, waiting to check" : "This folder looks empty, waiting to check", warn: true };
 	const n = status.settling;
 	if (n > 0) return { text: `${n} ${n === 1 ? "file" : "files"} still ${drive ? "downloading" : "being saved"}`, warn: false };

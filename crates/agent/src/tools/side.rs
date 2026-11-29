@@ -8,6 +8,7 @@ use gs_core::session::tool_switches::filter_enabled_tools;
 use gs_engine::turn::tool::Tool;
 use gs_json::Json;
 
+use crate::fs_tools::access::FileAccess;
 use crate::fs_tools::find::find_tool;
 use crate::fs_tools::grep::grep_tool;
 use crate::fs_tools::ls::ls_tool;
@@ -25,6 +26,7 @@ use crate::subagents::headless::HeadlessApi;
 
 #[derive(Clone, Default)]
 pub struct LessonSide {
+	pub files: FileAccess,
 	/// The lesson's space, when it has one.
 	pub space: Option<SpaceToolContext>,
 	/// The lesson's own graph, when the settings open it to the agent.
@@ -69,8 +71,8 @@ impl LessonSide {
 }
 
 /// The read-only tools over the learner's own files, in every agent's registry.
-pub(crate) fn file_tools() -> Vec<FnTool> {
-	[read_tool(), ls_tool(), find_tool(), grep_tool()].into_iter().map(FnTool::from_tool).collect()
+pub(crate) fn file_tools(access: &FileAccess) -> Vec<FnTool> {
+	[read_tool(access.clone()), ls_tool(access.clone()), find_tool(access.clone()), grep_tool(access.clone())].into_iter().map(FnTool::from_tool).collect()
 }
 
 /// Drops every tool the resolved settings switch off, keeping the order of the rest.

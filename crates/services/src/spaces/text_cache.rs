@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use gs_base::fsx;
+use gs_files::MAX_EXTRACTED_TEXT_BYTES;
+use gs_files::text::read_extracted_text;
 
 use super::space_card::transcript_path_of;
 use crate::App;
@@ -26,19 +28,22 @@ fn kept_page_prefix(file_id: &str, fp: &str) -> String {
 }
 
 pub(super) fn read_cached_text(app: &App, space_id: &str, file_id: &str, fp: &str) -> Option<String> {
-	fsx::read_text(&text_cache_path(app, space_id, file_id, fp)?).ok()
+	read_extracted_text(&text_cache_path(app, space_id, file_id, fp)?).ok()
 }
 
 /// This version's kept pages, by page number.
 pub(super) fn read_kept_pages(app: &App, space_id: &str, file_id: &str, fp: &str) -> BTreeMap<u32, String> {
 	let Some(entries) = text_cache_dir(app, space_id).and_then(|dir| std::fs::read_dir(dir).ok()) else { return BTreeMap::new() };
 	let prefix = kept_page_prefix(file_id, fp);
+	let mut remaining = MAX_EXTRACTED_TEXT_BYTES;
 	entries
 		.flatten()
 		.filter_map(|entry| {
 			let name = entry.file_name().into_string().ok()?;
 			let page = name.strip_prefix(&prefix)?.strip_suffix(".md")?.parse().ok()?;
-			Some((page, fsx::read_text(&entry.path()).ok()?))
+			let text = read_extracted_text(&entry.path()).ok()?;
+			remaining = remaining.checked_sub(text.len())?;
+			Some((page, text))
 		})
 		.collect()
 }

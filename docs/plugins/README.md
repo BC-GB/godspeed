@@ -116,7 +116,7 @@ In a lesson, the page reports its height so the window can fit it; `kit.mjs` doe
 4. Open it. A lesson plugin is a word in the top bar, left of the cheat sheet: click opens the page in a window over the lesson, click again closes. A space plugin is a tab after the space's own tabs, in a real space only.
 5. After changing a file, click Add (then Choose if the sheet shows) and pick the same folder again. godspeed replaces the copy and keeps stored JSON and settings. Open the page again.
 
-A plugin added from the list shows Update beside Remove when the list moves its entry to another tag. Update installs that tag and keeps the switch, settings and stored JSON. Nothing updates by itself; a plugin added from a folder never shows Update.
+A plugin added from the list shows Update beside Remove when the list names a different reviewed source. Update installs the listed commit and keeps the switch, settings and stored JSON. A plugin added from a folder is reinstalled by picking that folder again.
 
 A plugin whose folder can no longer load stays in the list with its error and Remove.
 
@@ -129,6 +129,7 @@ Every file is served with a policy limiting the page. If a request is blocked, c
 | Scripts and styles | Only from your folder, plus inline ones. No `eval`. |
 | Images, fonts, audio and video | Your folder, `data:` and `blob:`, and the `network` hosts. Fonts also from the app's font files that `hostContext.styles.css.fonts` names. |
 | `fetch` and other requests | Only the `network` hosts, over https. With none, no requests at all. |
+| Opening browser links | Only HTTPS addresses on the `network` hosts, with confirmation in godspeed. |
 | Frames, forms and a changed base address | Not allowed. |
 
 ## Limits

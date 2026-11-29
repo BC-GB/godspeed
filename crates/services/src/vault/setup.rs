@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use gs_agent::fs_tools::protected::Protected;
 use gs_base::fsx;
 use gs_core::records::settings::resolve_vault;
 use gs_core::spaces::agent_folder::short_folder;
@@ -112,12 +113,18 @@ pub fn change_vault(app: &Arc<App>, body: &Json) -> Result<Json, String> {
 		return Err("Send path, words or both.".to_owned());
 	}
 	for (key, value) in fields.iter() {
-		if let Some(folder) = value.as_str().filter(|_| key == "path")
-			&& !Path::new(folder).is_dir()
-		{
-			return Err("That folder does not exist.".to_owned());
-		}
-		set_vault_field(app, key, value.clone())?;
+		let value = match value.as_str().filter(|_| key == "path") {
+			Some(folder) => {
+				let path = std::fs::canonicalize(folder).map(fsx::without_long_prefix).map_err(|_| "That folder does not exist.".to_owned())?;
+				let protected = Protected::new(&app.paths.home, &app.paths.data);
+				protected.refuse(folder, Path::new(folder))?;
+				protected.refuse(folder, &path)?;
+				fsx::ConfinedDir::open(&path).map_err(|_| "That folder cannot be opened.".to_owned())?;
+				Json::from(path.to_string_lossy().as_ref())
+			}
+			None => value.clone(),
+		};
+		set_vault_field(app, key, value)?;
 	}
 	if fields.get("path").is_some() {
 		app.vault.reader.lock().take();
@@ -160,7 +167,8 @@ mod tests {
 		let status = change_vault(&app, &json!({ "path": vault.to_string_lossy() })).unwrap();
 		assert_eq!((status["state"].as_str(), status["notes"].as_i64(), status["obsidian"].as_bool(), status["words"].as_str()), (Some("ok"), Some(1), Some(true), Some("teacher")));
 		assert_eq!(status["folder"]["name"].as_str(), Some("Notes"));
-		assert_eq!(status["folder"]["parent"].as_str(), Some(root.to_string_lossy().as_ref()), "a folder outside the home folder keeps its full parent");
+		let vault = std::fs::canonicalize(&vault).map(fsx::without_long_prefix).unwrap();
+		assert_eq!(status["folder"]["parent"].as_str(), Some(vault.parent().unwrap().to_string_lossy().as_ref()), "a folder outside the home folder keeps its full parent");
 		let status = change_vault(&app, &json!({ "words": "mine" })).unwrap();
 		assert_eq!(status["words"].as_str(), Some("mine"));
 		assert_eq!(status["folder"]["path"].as_str(), Some(vault.to_string_lossy().as_ref()), "one field at a time");

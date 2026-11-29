@@ -9,6 +9,10 @@ use gs_json::{Json, parse, stringify_pretty};
 
 use crate::{clock, ids, text};
 
+#[path = "fsx_confined.rs"]
+mod confined;
+pub use confined::ConfinedDir;
+
 /// `fs.readFileSync(file, "utf8")`: bad bytes become U+FFFD, a BOM stays.
 pub fn read_text(file: &Path) -> io::Result<String> {
 	Ok(text::from_utf8_lossy(&std::fs::read(file)?))
@@ -134,7 +138,7 @@ fn write_temp(file: &Path, mode: Option<u32>, write: impl FnOnce(&mut dyn Write)
 	if let Some(dir) = file.parent() {
 		std::fs::create_dir_all(dir)?;
 	}
-	let tmp = file.with_file_name(format!("{}.tmp-{}", file.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(), &ids::uuid()[..8]));
+	let tmp = file.with_file_name(temporary_name(file.file_name().unwrap_or_default()));
 	match write_new(&tmp, mode, write) {
 		Ok(()) => Ok(tmp),
 		Err(err) => {
@@ -142,6 +146,12 @@ fn write_temp(file: &Path, mode: Option<u32>, write: impl FnOnce(&mut dyn Write)
 			Err(err)
 		}
 	}
+}
+
+fn temporary_name(name: &std::ffi::OsStr) -> std::ffi::OsString {
+	let mut name = name.to_os_string();
+	name.push(format!(".tmp-{}", &ids::uuid()[..8]));
+	name
 }
 
 fn write_new(file: &Path, mode: Option<u32>, write: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> io::Result<()> {
@@ -153,7 +163,11 @@ fn write_new(file: &Path, mode: Option<u32>, write: impl FnOnce(&mut dyn Write) 
 	}
 	#[cfg(not(unix))]
 	let _ = mode;
-	let mut out = io::BufWriter::new(options.open(file)?);
+	write_opened(options.open(file)?, write)
+}
+
+fn write_opened(file: std::fs::File, write: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> io::Result<()> {
+	let mut out = io::BufWriter::new(file);
 	write(&mut out)?;
 	out.flush()?;
 	out.get_ref().sync_all()

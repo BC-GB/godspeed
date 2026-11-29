@@ -1,5 +1,5 @@
 //! Installing a plugin: its files go into a staging folder (copied from a folder, or unpacked from
-//! the zip of a listed tag), the manifest is checked there, and only then does the folder take the
+//! the zip of a reviewed commit), the manifest is checked there, and only then does the folder take the
 //! plugin's place. Reinstalling keeps the plugin's stored JSON and settings.
 
 use std::path::{Path, PathBuf};
@@ -130,7 +130,7 @@ fn unpack_zip(bytes: Vec<u8>, dst: &Path, folder: &str) -> Result<(), String> {
 		write_file(dst, inner, &data)?;
 	}
 	if budget.files == 0 && !folder.is_empty() {
-		return Err(format!("The tag has no folder {folder}."));
+		return Err(format!("The commit has no folder {folder}."));
 	}
 	Ok(())
 }
@@ -186,15 +186,13 @@ pub fn install_from_folder(app: &App, folder: &str) -> Outcome<Json> {
 	finish(app, staged)
 }
 
-/// Installs the listed plugin in a zip of its tag, from the entry's `path` folder when it has one.
-/// Its manifest must have what the entry was reviewed with, and the entry's repo, tag and path are
-/// kept beside the plugin.
+/// Installs the listed plugin from its reviewed commit, using the entry's folder if one is named.
 fn install_listed_zip(app: &App, entry: &Json, bytes: Vec<u8>) -> Outcome<Json> {
 	let staged = staging(app)?;
 	unpack_zip(bytes, &staged.0, entry["path"].str_or_empty()).map_err(refused)?;
 	let manifest = read_manifest(&staged.0).map_err(refused)?;
 	same_as_reviewed(entry, &manifest).map_err(refused)?;
-	let mut source = json!({ "repo": entry["repo"], "tag": entry["tag"] });
+	let mut source = json!({ "repo": entry["repo"], "tag": entry["tag"], "commit": entry["commit"] });
 	if let (Some(fields), Some(path)) = (source.as_obj_mut(), entry["path"].as_str()) {
 		fields.insert("path", path);
 	}
@@ -202,12 +200,14 @@ fn install_listed_zip(app: &App, entry: &Json, bytes: Vec<u8>) -> Outcome<Json> 
 	finish(app, staged)
 }
 
-/// Installs, or updates, the plugin godspeed's list names `id`, from the zip GitHub makes for the
-/// listed tag.
-pub async fn install_from_list(app: &App, id: &str) -> Outcome<Json> {
-	let Some(entry) = listed_entry(app, id) else { return refuse(404, "That plugin isn't on godspeed's list.") };
+/// Installs the listed commit that the learner selected.
+pub async fn install_from_list(app: &App, request: &Json) -> Outcome<Json> {
+	let Some(entry) = listed_entry(app, request["id"].str_or_empty()) else { return refuse(404, "That plugin isn't on godspeed's list.") };
+	if ["repo", "tag", "commit", "path"].into_iter().any(|key| request[key] != entry[key]) {
+		return refuse(409, "The plugin listing changed. Reopen Plugins to review it before installing.");
+	}
 	let (owner, repo) = entry["repo"].str_or_empty().split_once('/').unwrap_or_default();
-	let url = gs_web::zip_download::tag_zip_url(owner, repo, entry["tag"].str_or_empty());
+	let url = gs_web::zip_download::commit_zip_url(owner, repo, entry["commit"].str_or_empty());
 	let bytes = gs_web::zip_download::download_zip(&url, MAX_ZIP_BYTES).await.map_err(|e| Stop::Refuse(502, format!("Couldn't download the plugin: {e}")))?;
 	install_listed_zip(app, &entry, bytes)
 }
@@ -222,9 +222,11 @@ mod tests {
 	use crate::plugins::storage::{storage_get, storage_set};
 	use crate::plugins::test_plugin::{manifest_text, zip_of};
 
+	const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
 	/// The list's entry for the test plugin at `tag`.
 	fn entry(tag: &str) -> Json {
-		json!({ "id": "memes", "repo": "808arc/meme-plugin", "tag": tag, "name": "Memes", "description": "Turns the question into a meme.", "lesson": { "label": "Memes" }, "network": ["api.memegen.link"], "uses": ["agent"] })
+		json!({ "id": "memes", "repo": "808arc/meme-plugin", "tag": tag, "commit": COMMIT, "name": "Memes", "description": "Turns the question into a meme.", "lesson": { "label": "Memes" }, "network": ["api.memegen.link"], "uses": ["agent"] })
 	}
 
 	fn install_zip(app: &App, bytes: Vec<u8>) -> Outcome<Json> {
@@ -329,13 +331,13 @@ mod tests {
 		let app = test_app(&root);
 		let elsewhere = [json!({ "space": { "label": "Memes" } }), json!({ "lesson": { "label": "Laughs" } })];
 		for over in [json!({ "uses": ["agent", "space"] }), json!({ "network": ["api.memegen.link", "evil.example.com"] }), json!({ "id": "other" })].into_iter().chain(elsewhere) {
-			assert_eq!(refusal(install_zip(&app, plugin_zip(&over, b"x"))), "This tag of the plugin isn't what godspeed's list checked.", "{over:?}");
+			assert_eq!(refusal(install_zip(&app, plugin_zip(&over, b"x"))), "This plugin doesn't match what godspeed's list checked.", "{over:?}");
 		}
 		assert_eq!(std::fs::read_dir(plugins_root(&app)).unwrap().count(), 0);
 		install_zip(&app, plugin_zip(&json!({}), b"v1")).unwrap();
 		refusal(install_listed_zip(&app, &entry("v0.3.0"), plugin_zip(&json!({ "uses": ["agent", "space"] }), b"v2")));
 		assert_eq!(std::fs::read_to_string(plugin_dir(&app, "memes").join("index.html")).unwrap(), "v1");
-		assert_eq!(list_plugins(&app).unwrap()[0]["source"], json!({ "repo": "808arc/meme-plugin", "tag": "v0.2.0" }));
+		assert_eq!(list_plugins(&app).unwrap()[0]["source"], json!({ "repo": "808arc/meme-plugin", "tag": "v0.2.0", "commit": COMMIT }));
 	}
 
 	#[test]
@@ -373,9 +375,11 @@ mod tests {
 		gs_base::fsx::write_text_atomic(&file, &format!(r#"{{ "version": 1, "plugins": [{}] }}"#, gs_json::stringify(&entry("v0.2.0")))).unwrap();
 		read_list_from(&app, file);
 		// Nothing read yet, so even a listed id isn't found, and nothing is fetched.
-		assert_eq!(install_from_list(&app, "memes").await, not_listed);
+		assert_eq!(install_from_list(&app, &entry("v0.2.0")).await, not_listed);
 		listed_plugins(&app).await;
-		assert_eq!(install_from_list(&app, "other").await, not_listed);
+		assert_eq!(install_from_list(&app, &json!({ "id": "other" })).await, not_listed);
+		let stale = json!({ "id": "memes", "repo": "808arc/meme-plugin", "tag": "v0.2.0", "commit": "1234567890abcdef1234567890abcdef12345678" });
+		assert!(matches!(install_from_list(&app, &stale).await, Err(Stop::Refuse(409, _))));
 	}
 
 	#[test]
@@ -385,7 +389,7 @@ mod tests {
 		let view = install_listed_zip(&app, &in_folder("memes-v1"), list_repo_zip("memes-v1", b"v1")).unwrap();
 		let dir = plugin_dir(&app, "memes");
 		assert!(dir.join("js/app.js").is_file() && !dir.join("plugins.json").exists() && !dir.join("quiz").exists() && !dir.join("memes").exists());
-		assert_eq!(view["source"], json!({ "repo": "808arc/meme-plugin", "tag": "memes-v1", "path": "memes" }));
+		assert_eq!(view["source"], json!({ "repo": "808arc/meme-plugin", "tag": "memes-v1", "commit": COMMIT, "path": "memes" }));
 	}
 
 	#[test]
@@ -394,7 +398,7 @@ mod tests {
 		let app = test_app(&root);
 		let mut elsewhere = in_folder("v1");
 		elsewhere.as_obj_mut().unwrap().insert("path", "cards");
-		assert_eq!(refusal(install_listed_zip(&app, &elsewhere, list_repo_zip("v1", b"x"))), "The tag has no folder cards.");
+		assert_eq!(refusal(install_listed_zip(&app, &elsewhere, list_repo_zip("v1", b"x"))), "The commit has no folder cards.");
 		let manifest = manifest_text(&json!({}));
 		let no_manifest = zip_of(&[("top/memes/index.html", b"x"), ("top/plugins.json", b"{}")]);
 		assert_eq!(refusal(install_listed_zip(&app, &in_folder("v1"), no_manifest)), "The folder has no manifest.json.");

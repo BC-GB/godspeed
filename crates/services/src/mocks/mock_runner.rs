@@ -16,7 +16,7 @@ use gs_core::mocks::mock::MockLanguage;
 use gs_core::mocks::mock_run::{RUN_SECONDS, read_run, run_file, runner_source};
 use gs_engine::turn::abort::Abort;
 use gs_json::{Json, json};
-use gs_runtime::process::hide_window;
+use gs_base::child_env::hide_window;
 use gs_transcribe::programs::{HOMEBREW_BIN_DIRS, find_in};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, Command};
@@ -122,7 +122,7 @@ async fn stop_all(pid: u32, running: bool) {
 	};
 	let mut stop = Command::new(program);
 	stop.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-	hide_window(&mut stop);
+	hide_window(stop.as_std_mut());
 	// Every process of it may have ended already.
 	let _ = stop.status().await;
 }
@@ -237,7 +237,7 @@ pub(crate) async fn run_examples(tmp: &Path, question: &Json, code: &str, langua
 	spawn.args(&command[1..]).arg(&file).current_dir(&dir).env_clear().envs(run_env(std::env::vars_os())).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
 	#[cfg(unix)]
 	spawn.process_group(0);
-	hide_window(&mut spawn);
+	hide_window(spawn.as_std_mut());
 	let mut child = match spawn.spawn() {
 		Ok(child) => child,
 		Err(_) => {

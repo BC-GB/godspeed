@@ -1,8 +1,8 @@
 /**
  * godspeed's Claude helper (crates/runtime/src/claude/claude-helper.mjs) on a stand-in for the
  * Agent SDK's `query`: the JSON lines it speaks with the server, two sessions at once, a resume,
- * godspeed's tools through its in-process MCP server, a question that ends the turn, a permission
- * question, web search without one, the learner's own launch command, and the models Claude Code
+ * godspeed's tools through its in-process MCP server, a question that ends the turn, refusal of native host tools,
+ * web search, the learner's own launch command, and the models Claude Code
  * offers. One test runs the real SDK on a stand-in Claude Code, to see what a job working in a
  * folder with a CLAUDE.md is started with and sent.
  */
@@ -123,13 +123,13 @@ test("two sessions open at once, one new and one resumed, each with its own opti
 	assert.equal(fresh!.resume, undefined);
 	assert.equal(resumed!.resume, "sess-old");
 	assert.equal(resumed!.sessionId, undefined);
-	assert.deepEqual(fresh!.additionalDirectories, ["/data/chats/c1"], "the learner's files are read there without asking");
-	assert.deepEqual(resumed!.additionalDirectories, []);
+	assert.equal(fresh!.additionalDirectories, undefined);
+	assert.equal(resumed!.additionalDirectories, undefined);
 	for (const options of [fresh!, resumed!]) {
 		assert.deepEqual(options.settingSources, []);
 		assert.deepEqual(options.settings, { autoMemoryEnabled: false }, "Claude Code's own memory is off in a lesson");
 		assert.equal(options.strictMcpConfig, true);
-		assert.deepEqual(options.disallowedTools, ["Agent", "Skill"]);
+		assert.deepEqual(options.tools, ["WebSearch"]);
 		assert.equal(options.allowedTools, undefined, "an allowed tool would never reach canUseTool");
 		assert.equal(options.permissionMode, "default");
 		assert.equal(options.includePartialMessages, true);
@@ -172,19 +172,17 @@ test("a godspeed tool call goes to the server, and its answer can end the turn",
 	assert.deepEqual(result.other, {}, "other tools go on");
 });
 
-test("a permission question waits for the learner's answer, and godspeed's own tools and web search never ask", async () => {
+test("native host tools are refused while godspeed tools and web search still work", async () => {
 	const { send, next } = helper();
 	send(open("s1", { claudePath: "/bin/claude" }));
 	await next();
 	send({ type: "send", session: "s1", content: [{ type: "text", text: "bash" }] });
 	await next();
-	const asked = await next();
-	assert.deepEqual(asked, { type: "approval", session: "s1", tool: "Bash", input: { command: "ls" }, toolUseId: "toolu_b", id: asked.id });
-	send({ type: "approval", id: asked.id, allow: false, message: "The learner did not allow this." });
+
 	const result = (await next()).message as Json;
 	assert.deepEqual(result.own, { behavior: "allow", updatedInput: { question: "?" } });
-	assert.deepEqual(result.search, { behavior: "allow", updatedInput: { query: "limits" } }, "asked before Bash, it never reached the learner");
-	assert.deepEqual(result.decision, { behavior: "deny", message: "The learner did not allow this." });
+	assert.deepEqual(result.search, { behavior: "allow", updatedInput: { query: "limits" } });
+	assert.deepEqual(result.decision, { behavior: "deny", message: "This tool is unavailable in godspeed." });
 });
 
 test("the learner's own command starts Claude Code with the SDK's arguments after it", { skip: process.platform === "win32" }, async () => {
@@ -222,6 +220,7 @@ test("a job in a folder that holds a CLAUDE.md and an AGENTS.md starts Claude Co
 		}
 		const seen = JSON.parse(fs.readFileSync(seenFile, "utf8")) as { args: string[]; sent: string };
 		assert.ok(seen.args.includes("--setting-sources="), `no setting sources, so no CLAUDE.md is read: ${seen.args.join(" ")}`);
+		assert.ok(seen.args.includes("--tools=WebSearch"));
 		const settings = seen.args[seen.args.indexOf("--settings") + 1];
 		assert.deepEqual(JSON.parse(settings ?? "null"), { autoMemoryEnabled: false }, "the job's Claude Code keeps no memory folder");
 		assert.ok(seen.sent.includes("Make the sheet."), "the job's request was sent");

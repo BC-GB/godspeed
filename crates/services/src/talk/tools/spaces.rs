@@ -15,7 +15,10 @@ use super::ToolCall;
 /// Runs one space tool; None for a name that is not one.
 pub(crate) async fn space_tool(call: &ToolCall<'_>, name: &str, args: &Json) -> Option<Json> {
 	// The learner asked in godspeed itself, so the window opens what it starts even with Follow off.
-	let actions = space_actions(call.app, call.caller, send_first_message(call.app), Mark::Started);
+	let mut actions = space_actions(call.app, call.caller, send_first_message(call.app), Mark::Started);
+	if let Some(chat_id) = call.chat_id {
+		actions = actions.in_chat(chat_id);
+	}
 	match name {
 		"start_lesson" => Some(started(actions.start_lesson(args).await)),
 		"unlink_space_folder" => Some(unlink_space_folder(call, args)),

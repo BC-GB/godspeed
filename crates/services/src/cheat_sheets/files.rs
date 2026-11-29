@@ -3,12 +3,12 @@
 use std::path::Path;
 
 use gs_base::hash::sha256_hex;
-use gs_core::messages::attachments::{ChatAttachment, PdfReader, pdf_file_name, pdf_note, pdf_note_of};
+use gs_core::messages::attachments::{ChatAttachment, PdfReader, pdf_file_name, pdf_note_of};
 use gs_json::{Json, json};
 
 use crate::outcome::{Outcome, Stop};
 use crate::App;
-use crate::turns::attachments::{AttachmentError, store_attachments};
+use crate::turns::attachments::{AttachmentError, pdf_excerpt, store_attachments};
 
 /// The type a kept picture is served and sent with, by its extension.
 pub(super) fn picture_type(extension: &str) -> Option<&'static str> {
@@ -28,21 +28,22 @@ pub(super) fn is_pdf_name(file: &str) -> bool {
 	file.len() >= 4 && file.is_char_boundary(file.len() - 4) && file[file.len() - 4..].eq_ignore_ascii_case(".pdf")
 }
 
-/// A message's files as the agent reads them: pictures inline, PDFs as a note naming their path.
-/// Files that are gone are left out.
-pub(super) fn files_for_agent(app: &App, space_id: &str, deadline_id: &str, files: &[Json]) -> Vec<Json> {
-	files
-		.iter()
-		.filter_map(|f| {
-			let file = f["file"].as_str().filter(|file| !file.is_empty())?;
-			let (path, bytes) = app.stores.cheat_sheets.read_cheat_sheet_file(space_id, deadline_id, file)?;
-			if is_pdf_name(file) {
-				return Some(pdf_note(f["name"].str_or_empty(), &path.to_string_lossy(), PdfReader::PdfTool));
-			}
+/// A message's files as the agent reads them: pictures inline and a bounded excerpt per PDF.
+pub(super) async fn files_for_agent(app: &App, space_id: &str, deadline_id: &str, files: &[Json]) -> Vec<Json> {
+	let mut parts = Vec::new();
+	for f in files {
+		let Some(file) = f["file"].as_str().filter(|file| !file.is_empty()) else { continue };
+		let Some((path, bytes)) = app.stores.cheat_sheets.read_cheat_sheet_file(space_id, deadline_id, file) else { continue };
+		if is_pdf_name(file) {
+			let name = f["name"].str_or_empty();
+			let excerpt = pdf_excerpt(app, &path).await;
+			parts.push(json!({ "type": "text", "text": format!("[Attached PDF] {name}\n{excerpt}") }));
+		} else {
 			let mime_type = picture_type(extension(file)).unwrap_or("image/png");
-			Some(json!({ "type": "image", "data": gs_base::base64::encode(&bytes), "mimeType": mime_type }))
-		})
-		.collect()
+			parts.push(json!({ "type": "image", "data": gs_base::base64::encode(&bytes), "mimeType": mime_type }));
+		}
+	}
+	parts
 }
 
 /// `name` without a trailing ".word".

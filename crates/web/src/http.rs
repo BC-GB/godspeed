@@ -1,5 +1,5 @@
 //! A GET the way Node's fetch does it: up to 20 redirects, no proxy, Node's wording for failures.
-//! Private and local addresses are refused (crate::guard). Dropping the future cancels the
+//! Non-global addresses are refused (crate::guard). Dropping the future cancels the
 //! request, which is how the tool guard's timeout and Stop work.
 
 use std::time::Duration;
@@ -17,6 +17,7 @@ pub const SILENCE_LIMIT_MS: i64 = 300_000;
 /// Every transport failure reads this way in Node.
 pub const FETCH_FAILED: &str = "fetch failed";
 pub const BODY_CUT_SHORT: &str = "terminated";
+const MAX_TEXT_BYTES: usize = 5 * 1024 * 1024;
 
 /// What Node's fetch sends when the caller does not set these (Accept is reqwest's own default).
 const NODE_DEFAULTS: [(&str, &str); 3] = [("user-agent", "node"), ("accept-language", "*"), ("sec-fetch-mode", "cors")];
@@ -27,7 +28,7 @@ pub(crate) async fn get(url: &str, headers: &[(&str, &str)]) -> Result<Response,
 		return Err(format!("Request cannot be constructed from a URL that includes credentials: {url}"));
 	}
 	guard::check(&parsed).map_err(|refused| refused.to_string())?;
-	let client = Client::builder().redirect(guard::redirects(MAX_REDIRECTS)).dns_resolver(guard::PublicOnly).connect_timeout(CONNECT_TIMEOUT).no_proxy().build().map_err(|_| FETCH_FAILED.to_owned())?;
+	let client = Client::builder().redirect(guard::redirects(MAX_REDIRECTS)).dns_resolver(guard::PublicOnly).connect_timeout(CONNECT_TIMEOUT).no_proxy().referer(false).build().map_err(|_| FETCH_FAILED.to_owned())?;
 	let mut request = client.get(parsed);
 	for (name, value) in headers {
 		request = request.header(*name, *value);
@@ -68,11 +69,15 @@ pub(crate) fn content_length(response: &Response) -> u64 {
 	header(response, "content-length").and_then(|v| v.trim().parse().ok()).unwrap_or(0)
 }
 
-pub(crate) async fn read_body(mut response: Response) -> Result<Vec<u8>, String> {
+pub(crate) async fn read_body(mut response: Response, max_bytes: usize, too_large: &str) -> Result<Vec<u8>, String> {
+	if content_length(&response) > max_bytes as u64 {
+		return Err(too_large.to_owned());
+	}
 	let mut body = Vec::new();
 	loop {
 		match clock::within(SILENCE_LIMIT_MS, response.chunk()).await {
-			Some(Ok(Some(chunk))) => body.extend_from_slice(&chunk),
+			Some(Ok(Some(chunk))) if chunk.len() <= max_bytes - body.len() => body.extend_from_slice(&chunk),
+			Some(Ok(Some(_))) => return Err(too_large.to_owned()),
 			Some(Ok(None)) => return Ok(body),
 			_ => return Err(BODY_CUT_SHORT.to_owned()),
 		}
@@ -81,7 +86,7 @@ pub(crate) async fn read_body(mut response: Response) -> Result<Vec<u8>, String>
 
 /// `response.text()`: UTF-8 whatever the charset says, a leading BOM dropped.
 pub(crate) async fn read_text(response: Response) -> Result<String, String> {
-	let body = read_body(response).await?;
+	let body = read_body(response, MAX_TEXT_BYTES, "Response too large").await?;
 	let body = body.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&body);
 	Ok(gs_base::text::from_utf8_lossy(body))
 }

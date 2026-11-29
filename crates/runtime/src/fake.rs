@@ -361,10 +361,7 @@ mod tests {
 			match session.next().await.unwrap() {
 				SessionEvent::TextDelta(delta) => text.push_str(&delta),
 				SessionEvent::OwnTool { name, done, .. } => own.push((name, done)),
-				SessionEvent::Approval { ask, reply } => {
-					assert_eq!(ask, Ask::Command { command: "ls".into(), cwd: "/work".into(), reason: None });
-					reply.send(Verdict { allow: true, message: None }).unwrap();
-				}
+				SessionEvent::Approval { .. } => panic!("native approvals stay in the adapter"),
 				SessionEvent::ToolCall { call, reply } => {
 					assert_eq!((call.name.as_str(), &call.args), ("ask_question", &json!({ "question": "2 + 2?" })));
 					reply.send(ToolReply { content: vec![Part::Text("Shown.".into())], is_error: false, ends_turn: true }).unwrap();
@@ -410,14 +407,14 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn a_steer_during_a_waiting_approval_reaches_codex_and_a_failing_turn_ends_failed() {
-		let agent = FakeAgent::new(vec![vec![FakeStep::Approval { tool: "Bash".into(), input: json!({ "command": "ls" }) }, FakeStep::Text("done".into())], vec![FakeStep::Fail("overloaded".into())]]);
+	async fn a_steer_during_a_waiting_tool_reaches_codex_and_a_failing_turn_ends_failed() {
+		let agent = FakeAgent::new(vec![vec![FakeStep::Tool { name: "quiz".into(), args: json!({ "question": "Two plus two?" }) }, FakeStep::Text("done".into())], vec![FakeStep::Fail("overloaded".into())]]);
 		let runtime = agent.codex_runtime();
 		let session = runtime.open(spec(Some("old-thread"))).await.unwrap();
 		assert_eq!(session.native_id(), "old-thread", "a resumed thread keeps its id");
 		session.send(&[Part::Text("go".into())]).await.unwrap();
 		let reply = loop {
-			if let SessionEvent::Approval { reply, .. } = session.next().await.unwrap() {
+			if let SessionEvent::ToolCall { reply, .. } = session.next().await.unwrap() {
 				break reply;
 			}
 		};
@@ -425,7 +422,7 @@ mod tests {
 		let steers: Vec<Json> = agent.sent().into_iter().filter(|m| m["method"].as_str() == Some("turn/steer")).collect();
 		assert_eq!(steers.len(), 1);
 		assert_eq!(steers[0]["params"]["input"][0]["text"].as_str(), Some("also this"));
-		reply.send(Verdict { allow: true, message: None }).unwrap();
+		reply.send(ToolReply { content: vec![Part::Text("Shown.".into())], is_error: false, ends_turn: false }).unwrap();
 		assert_eq!(events_until_end(&session).await.1, End::Completed);
 		session.send(&[Part::Text("again".into())]).await.unwrap();
 		assert_eq!(events_until_end(&session).await.1, End::Failed("overloaded".into()));

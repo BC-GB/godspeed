@@ -1,15 +1,20 @@
-//! Taking the PDF an agent made for a cheat sheet: it must sit inside the sheet's working folder
+//! Taking the PDF a learner saves for a cheat sheet: it must sit inside the sheet's working folder
 //! (links resolved, so nothing outside can be read through it), be a real PDF within the size
 //! cap, and have 1 to 4 pages of a sane size. Returns its bytes and page sizes, or why not.
 
 use std::path::{Path, PathBuf};
 
-use gs_agent::subagents::cheat_sheet_writer::TakenPdf;
 use gs_base::fsx::{self, node_error_message};
 use gs_core::study::cheat_sheet::pdf_problem;
 use gs_json::{Json, json};
 
 use crate::App;
+
+pub(super) struct TakenPdf {
+	pub(super) bytes: Vec<u8>,
+	pub(super) pages: Vec<Json>,
+	pub(super) file: String,
+}
 
 /// The real path of `pdf_path` (relative to `folder`), when it is inside the folder.
 fn inside(folder: &Path, pdf_path: &str) -> Result<PathBuf, String> {
@@ -27,7 +32,7 @@ fn real_path(path: &Path) -> Option<PathBuf> {
 	std::fs::canonicalize(path).ok().map(fsx::without_long_prefix)
 }
 
-pub(crate) async fn take_sheet_pdf(app: &App, folder: &Path, pdf_path: &str) -> Result<TakenPdf, String> {
+pub(super) async fn take_sheet_pdf(app: &App, folder: &Path, pdf_path: &str) -> Result<TakenPdf, String> {
 	let file = inside(folder, pdf_path)?;
 	let stat = std::fs::metadata(&file).map_err(|e| node_error_message(&e, "stat", &file))?;
 	if !stat.is_file() {

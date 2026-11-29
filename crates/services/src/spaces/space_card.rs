@@ -3,7 +3,7 @@
 //! teacher can open) and the topics of the space's graph with their fact counts. It is a snapshot
 //! from when the lesson started; the read_space tool gives the current version.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use gs_base::config::resolve;
 use gs_base::locks::LockKey;
@@ -20,6 +20,9 @@ use crate::graph::graph::graph_store_for;
 /// Absolute path of a space file on this computer (None when its linked folder is gone).
 pub fn space_file_path(app: &App, record: &Json, file: &Json) -> Option<String> {
 	let rel = file["path"].str_or_empty();
+	if rel.is_empty() || !Path::new(rel).components().all(|part| matches!(part, Component::Normal(_))) {
+		return None;
+	}
 	let abs = if file["origin"].as_str() == Some("copied") {
 		resolve(&app.stores.spaces.files_dir(record["id"].as_str()?).ok()?.join(rel))
 	} else {

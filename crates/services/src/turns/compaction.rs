@@ -17,6 +17,7 @@ use gs_base::events::EventKind;
 use gs_base::locks::LockKey;
 use gs_base::tasks::detach;
 use gs_base::{clock, ids, text, time};
+use gs_core::contracts::chat::ChatKind;
 use gs_core::messages::compaction_marks::active_compaction_of;
 use gs_core::session::prices::CallUsage;
 use gs_core::session::compaction::{
@@ -25,6 +26,7 @@ use gs_core::session::compaction::{
 };
 use gs_json::{Json, json, stringify};
 
+use super::attachments::attachment_context;
 use super::turn_liveness::is_turn_running;
 use crate::App;
 use crate::jobs::job_agent::job_agent;
@@ -65,7 +67,8 @@ fn shorten(app: &App, deps: &CompactionDeps, chat_id: &str) -> Result<(), String
 		return Ok(());
 	}
 	let Some(record) = app.stores.chats.get_chat(chat_id) else { return Ok(()) };
-	let messages = record["messages"].items();
+	let projected = attachment_context(record["messages"].items(), ChatKind::of(&record) == ChatKind::Talk);
+	let messages = projected.as_ref();
 	let tokens_before = lesson_tokens(messages);
 	if tokens_before <= deps.threshold_tokens {
 		return Ok(());
@@ -93,7 +96,7 @@ fn shorten(app: &App, deps: &CompactionDeps, chat_id: &str) -> Result<(), String
 	let tree = record.get("tree").filter(|t| !t.is_null());
 	let summary = local_summary(&messages[start.unwrap_or(0)..cut], prior_summary, plan_tree_to_text(tree, messages).as_deref());
 	let details = json!({ "firstKeptMessageId": messages[cut]["id"], "tokensBefore": tokens_before, "at": time::iso_now(), "local": true });
-	let mut saved = messages.to_vec();
+	let mut saved = record["messages"].items().to_vec();
 	saved.push(new_compaction_marker(&summary, &details));
 	app.stores.chats.save_messages(chat_id, &saved)?;
 	app.events.emit(EventKind::RecordChanged, json!({ "chatId": chat_id }));
@@ -162,7 +165,8 @@ impl Drop for Refining<'_> {
 /// record as it is when the summary fails or comes back empty, or when a newer marker took over.
 async fn refine(app: &Arc<App>, deps: &CompactionDeps, chat_id: &str) {
 	let Some(record) = app.stores.chats.get_chat(chat_id) else { return };
-	let messages = record["messages"].items();
+	let projected = attachment_context(record["messages"].items(), ChatKind::of(&record) == ChatKind::Talk);
+	let messages = projected.as_ref();
 	let Some(marker) = active_compaction_of(messages).filter(|m| m["details"]["local"].truthy()).cloned() else { return };
 	let Some(covered) = compaction_span(messages, &marker) else { return };
 	let span_text = serialize_for_summary(covered.span);

@@ -1,12 +1,14 @@
 //! The tools that read, make, edit and link a space.
 
+use gs_agent::fs_tools::protected::Protected;
 use gs_core::contracts::space::clean_signature;
 use gs_core::spaces::space_path::{CleanPath, clean_path};
 use gs_core::spaces::space_tools::ToolOutcome;
 use gs_json::{Json, Obj, json};
 use gs_search::index::PassageRef;
 
-use crate::spaces::{link_folder, update_space};
+use crate::spaces::folder::link_approved_folder;
+use crate::spaces::update_space;
 use crate::app::agent_folder::shortcut_path_problem;
 use crate::graph::study_start::path_for;
 use super::space_view::path_view;
@@ -184,7 +186,11 @@ impl SpaceActions {
 		if let Some(problem) = shortcut_path_problem(&self.app, path) {
 			return ToolOutcome::Err(problem);
 		}
-		if let Err(failure) = link_folder(&self.app, space_id, path) {
+		let guard = Protected::new(&self.app.paths.home, &self.app.paths.data);
+		let Ok(approved) = self.files.approved_directory(path, &guard) else {
+			return ToolOutcome::Err("Choose this folder on the space's Files page to grant access.".to_owned());
+		};
+		if let Err(failure) = link_approved_folder(&self.app, space_id, &approved.to_string_lossy()) {
 			return ToolOutcome::Err(failure.error);
 		}
 		let label = format!("Linking {}", folder_name(Some(path)));

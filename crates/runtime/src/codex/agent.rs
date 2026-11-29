@@ -2,6 +2,7 @@
 //! and requests are routed to their thread's session by thread id.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use gs_base::config::VERSION;
@@ -21,6 +22,8 @@ use crate::session::{Session, SessionSpec, Trouble};
 const LABEL: &str = "codex app-server";
 
 pub(crate) struct Connection {
+	directory: Option<PathBuf>,
+	permissions: String,
 	state: Arc<State>,
 	reader: Reader,
 }
@@ -65,11 +68,12 @@ struct Turn {
 impl Connection {
 	/// Starts talking to an app-server on `started`'s pipes and waits for its handshake. A refused
 	/// sign-in is told to `trouble`.
-	pub async fn start(started: Started, trouble: Trouble, broker: bool) -> Result<Arc<Connection>, String> {
+	pub async fn start(started: Started, trouble: Trouble, broker: bool, directory: Option<PathBuf>) -> Result<Arc<Connection>, String> {
 		let state = Arc::new(State { rpc: Rpc::new(pipes::writer(LABEL, started.writer)), threads: Mutex::new(HashMap::new()), logins: Pending::new(), trouble, broker });
 		let (reading, ending) = (state.clone(), state.clone());
 		let reader = pipes::serve(LABEL, started.reader, started.process, move |line| reading.take(&line), move |why| ending.end(why));
-		let connection = Arc::new(Connection { state, reader });
+		let permissions = format!("godspeed-study-{}", gs_base::ids::uuid());
+		let connection = Arc::new(Connection { directory, permissions, state, reader });
 		connection.state.rpc.request(wire::INITIALIZE, wire::initialize(VERSION)).await?;
 		connection.state.rpc.notify(wire::INITIALIZED);
 		Ok(connection)
@@ -82,11 +86,19 @@ impl Connection {
 	/// Starts a thread, or resumes the one `spec.resume` names.
 	pub async fn open(self: &Arc<Self>, spec: SessionSpec) -> Result<Session, String> {
 		let rpc = &self.state.rpc;
+		let directory = self.directory.as_deref().unwrap_or(&spec.cwd);
 		let result = match &spec.resume {
-			Some(thread) => rpc.request(wire::THREAD_RESUME, wire::thread_resume(thread, &spec)).await?,
-			None => rpc.request(wire::THREAD_START, wire::thread_start(&spec)).await?,
+			Some(thread) => rpc.request(wire::THREAD_RESUME, wire::thread_resume(thread, &spec, directory, &self.permissions)).await?,
+			None => rpc.request(wire::THREAD_START, wire::thread_start(&spec, directory, &self.permissions)).await?,
 		};
 		let id = wire::thread_id(&result).ok_or("Codex started a thread without an id")?;
+		if !self.state.broker && !wire::study_permissions_active(&result, &self.permissions) {
+			let state = self.state.clone();
+			tasks::detach(LABEL, async move {
+				let _ = state.rpc.request(wire::THREAD_UNSUBSCRIBE, wire::thread_unsubscribe(&id)).await;
+			});
+			return Err("Codex did not activate godspeed's restricted Study permissions. Update Codex before opening this session.".into());
+		}
 		let (events, rx) = mpsc::unbounded_channel();
 		self.state.threads.lock().insert(id.clone(), Arc::new(Thread { events, turn: Mutex::new(Turn::default()), model: Mutex::new(None) }));
 		Ok(Session::new(id.clone(), rx, crate::session::Link::Codex(ThreadLink { connection: self.clone(), id })))
@@ -290,6 +302,7 @@ impl State {
 					state.rpc.respond(id, result);
 				});
 			}
+			ServerRequest::Approval { form, .. } if !state.broker => state.rpc.respond(id, wire::approval_answer(&form, &Verdict::refused())),
 			ServerRequest::Approval { ask, form, .. } => {
 				let (reply, answer) = oneshot::channel();
 				let _ = thread.events.send(SessionEvent::Approval { ask, reply });

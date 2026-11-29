@@ -5,7 +5,6 @@
  * (layout-seed.mjs) names its deadlines and its second space's file from here, so a job knows them.
  * A job is told by the tool it must call, or by its request's first words.
  */
-import * as fs from "node:fs";
 import * as path from "node:path";
 
 export const FIXTURES = path.resolve(import.meta.dirname, "..", "tests", "fixtures");
@@ -59,11 +58,11 @@ export const SHEET_ASKS = {
 };
 const SHEET_REPLIES = {
 	[MIDTERM]: {
-		text: "I made your cheat sheet, two pages as you asked. Page 1 has the steps for solving an equation, lines and intercepts, and the mistakes to avoid. Page 2 has graphing a line, systems of two lines and word problems. The steps for solving come from your notes. [[PASSAGE]]",
+		text: "## Page 1: Solving equations\n\nTo solve $ax + b = c$, subtract $b$ from both sides, then divide by $a$. [[PASSAGE]]\n\n## Page 2: Graphing\n\nIn $y = mx + b$, $m$ is the slope and $b$ is the intercept.",
 		new_rules: ["Two pages, letter size"],
 	},
-	[QUIZ]: { text: "Here is your cheat sheet. It has two pages: solving, then graphing." },
-	short: { text: "I cut it to one page by dropping the word problems and shortening the mistakes." },
+	[QUIZ]: { text: "## Page 1: Solving\n\nUndo the operations in reverse order.\n\n## Page 2: Graphing\n\nThe slope is rise over run." },
+	short: { text: "## One-page draft\n\nUndo the operations in reverse order. The slope is rise over run." },
 };
 
 const MOCK_QUESTIONS = [
@@ -94,14 +93,12 @@ const MOCK_GRADES = [
 /** The deadline a sheet's or a mock's request is for, off the line that names it. */
 const forWhat = (text) => /^(?:Cheat sheet for|They are preparing for): (.*)$/m.exec(text)?.[1] ?? "";
 
-/** The answer to a cheat sheet request. The PDF is copied into the sheet's working folder, where
- *  the job runs, as an agent's own tools would write it there. */
+/** The answer to a cheat sheet request, drafted in the chat. */
 function sheetAnswer(job, passage) {
 	const asked = job.text.split("The learner says:").pop();
 	const key = asked.includes(SHEET_ASKS.short) ? "short" : forWhat(job.text).includes(MIDTERM) ? MIDTERM : QUIZ;
-	fs.copyFileSync(path.join(FIXTURES, key === "short" ? "layout-sheet-one-page.pdf" : "layout-sheet-two-pages.pdf"), path.join(job.cwd, "sheet.pdf"));
 	const reply = SHEET_REPLIES[key];
-	return { tool_calls: [{ name: "sheet_reply", arguments: { ...reply, text: reply.text.replace("PASSAGE", passage), pdf_path: "sheet.pdf" } }] };
+	return { tool_calls: [{ name: "sheet_reply", arguments: { ...reply, text: reply.text.replace("PASSAGE", passage) } }] };
 }
 
 /** The check of Lab Algebra links the made-up file to the pop quiz; its request names the space's

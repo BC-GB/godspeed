@@ -13,12 +13,14 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use gs_agent::fs_tools::access::FileAccess;
 use gs_base::{clock, time};
 use gs_core::spaces::space_tools::{SpaceChange, ToolOutcome};
 use gs_core::spaces::today_note::local_day;
 use gs_core::contracts::space::SIGNATURE_MAX;
 use gs_json::{Json, json};
 
+use crate::turns::lesson_file_access;
 use crate::App;
 use crate::app::agent_actions::note_agent_action;
 
@@ -39,7 +41,7 @@ pub enum Mark {
 
 /// The space tools for one caller.
 pub fn space_actions(app: &Arc<App>, caller: Option<&str>, send: SendFirstMessage, mark: Mark) -> SpaceActions {
-	SpaceActions { app: app.clone(), caller: caller.map(str::to_owned), send, mark }
+	SpaceActions { app: app.clone(), caller: caller.map(str::to_owned), send, mark, files: lesson_file_access(app, None, None) }
 }
 
 pub struct SpaceActions {
@@ -47,6 +49,15 @@ pub struct SpaceActions {
 	pub(super) caller: Option<String>,
 	pub(super) send: SendFirstMessage,
 	pub(super) mark: Mark,
+	pub(super) files: FileAccess,
+}
+
+impl SpaceActions {
+	pub(crate) fn in_chat(mut self, chat_id: &str) -> Self {
+		let chat = self.app.stores.chats.get_chat(chat_id);
+		self.files = lesson_file_access(&self.app, Some(chat_id), chat.as_ref().and_then(|chat| chat["spaceId"].as_str()));
+		self
+	}
 }
 
 /// The last part of a folder path, or "a folder".

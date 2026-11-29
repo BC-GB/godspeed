@@ -1,15 +1,20 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { LoadFailed } from "@/frontend/components/load-failed";
+import { useLastWhileClosing } from "@/frontend/components/presence";
+import { DialogSheet } from "@/frontend/components/ui/dialog-sheet";
 import { openOutside } from "@/frontend/lib/open-outside";
 import { askAgent, readSpace, readStored, writeStored } from "@/frontend/lib/plugin-host-api";
 import type { PluginManifest, SettingValue } from "@/frontend/lib/plugins-api";
 import { cn } from "@/frontend/lib/utils";
-import { createBridge, hostFonts, styleTokens, type PluginContext } from "./plugin-frame-model";
+import { createBridge, hostFonts, pluginLink, styleTokens, type PluginContext } from "./plugin-frame-model";
 
 /** A page that hasn't finished the handshake by then didn't load. */
 const READY_WITHIN_MS = 10_000;
 /** A change is told once things hold still this long, so a streaming reply is one notice, not one per word. */
 const NOTICE_AFTER_MS = 500;
+
+type LinkRequest = { url: string; answer: (approved: boolean) => void };
 
 /** The look where the frame sits: a window hanging from the top bar is made of the bar, so it is dark there. */
 function look(frame: HTMLIFrameElement | null) {
@@ -60,20 +65,33 @@ export function PluginFrame({
 }) {
 	const frameRef = useRef<HTMLIFrameElement>(null);
 	const bridgeRef = useRef<ReturnType<typeof createBridge> | null>(null);
+	const pendingLink = useRef<LinkRequest | null>(null);
 	// The bridge reads these when the plugin asks, so a new render never restarts it.
 	const latest = useRef({ manifest, values, context, onSize });
 	latest.current = { manifest, values, context, onSize };
 	const [attempt, setAttempt] = useState(0);
 	const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
+	const [link, setLink] = useState<LinkRequest | null>(null);
+	const linkDialog = useLastWhileClosing(link);
 	const id = manifest.id;
+	const finishLink = useCallback((approved: boolean) => {
+		const request = pendingLink.current;
+		if (!request) return;
+		pendingLink.current = null;
+		setLink(null);
+		request.answer(approved);
+	}, []);
 
 	useEffect(() => {
+		let active = true;
 		const bridge = createBridge({
-			manifest: latest.current.manifest,
+			manifest: () => latest.current.manifest,
 			values: latest.current.values,
 			frame: () => frameRef.current?.contentWindow,
 			// The frame's origin is opaque, so it can't be named; the window is this frame's own.
-			post: (message) => frameRef.current?.contentWindow?.postMessage(message, "*"),
+			post: (message) => {
+				if (active) frameRef.current?.contentWindow?.postMessage(message, "*");
+			},
 			context: () => latest.current.context,
 			look: () => look(frameRef.current),
 			calls: {
@@ -82,10 +100,13 @@ export function PluginFrame({
 				askAgent: (prompt, schema) => askAgent(id, prompt, schema),
 				readSpace,
 				openLink: (url) => {
-					// Only while the learner is in the plugin, so a page can't open the browser by itself.
-					if (document.activeElement !== frameRef.current) return false;
-					openOutside(url);
-					return true;
+					// Focus limits when a plugin can ask. Approval is a separate action in the host.
+					if (document.activeElement !== frameRef.current || pendingLink.current) return Promise.resolve(false);
+					return new Promise<boolean>((answer) => {
+						const request = { url, answer };
+						pendingLink.current = request;
+						setLink(request);
+					});
 				},
 			},
 			onReady: () => setState("ready"),
@@ -96,10 +117,12 @@ export function PluginFrame({
 		window.addEventListener("message", onMessage);
 		const timer = setTimeout(() => setState((now) => (now === "ready" ? now : "failed")), READY_WITHIN_MS);
 		return () => {
+			active = false;
+			finishLink(false);
 			window.removeEventListener("message", onMessage);
 			clearTimeout(timer);
 		};
-	}, [id, attempt]);
+	}, [id, attempt, finishLink]);
 
 	// Compared as values: a new object with the same contents is no change.
 	const contextKey = JSON.stringify(context);
@@ -120,21 +143,59 @@ export function PluginFrame({
 			/>
 		);
 	}
+	const closeLink = () => finishLink(false);
+	const approveLink = () => {
+		if (!link || pendingLink.current !== link) return;
+		const url = pluginLink(link.url, manifest.network);
+		if (!url) return closeLink();
+		openOutside(url);
+		finishLink(true);
+	};
 	return (
-		<iframe
-			key={attempt}
-			ref={frameRef}
-			title={manifest.name}
-			// allow-scripts only: never allow-same-origin, which would give the page the app's origin.
-			sandbox="allow-scripts"
-			src={pluginEntryUrl(manifest)}
-			// A second load is the page navigating away from the plugin's entry.
-			onLoad={() => {
-				if (bridgeRef.current?.loaded() === false) setState("failed");
-			}}
-			data-testid="plugin-frame"
-			data-state={state}
-			className={cn("block h-full w-full border-0", state === "loading" && "invisible", className)}
-		/>
+		<>
+			<iframe
+				key={attempt}
+				ref={frameRef}
+				title={manifest.name}
+				// allow-scripts only: never allow-same-origin, which would give the page the app's origin.
+				sandbox="allow-scripts"
+				src={pluginEntryUrl(manifest)}
+				// A second load is the page navigating away from the plugin's entry.
+				onLoad={() => {
+					if (bridgeRef.current?.loaded() !== false) return;
+					finishLink(false);
+					setState("failed");
+				}}
+				data-testid="plugin-frame"
+				data-state={state}
+				className={cn("block h-full w-full border-0", state === "loading" && "invisible", className)}
+			/>
+			{linkDialog.mounted &&
+				linkDialog.shown &&
+				createPortal(
+					<DialogSheet
+						title={`Open a link from ${manifest.name}?`}
+						state={linkDialog.state}
+						testid="plugin-open-link"
+						onClose={closeLink}
+						foot={
+							<>
+								<span className="flex-1" />
+								<button type="button" onClick={closeLink} className="lh-btn">
+									Cancel
+								</button>
+								<button type="button" onClick={approveLink} className="lh-btn lh-btn-main">
+									Open in browser
+								</button>
+							</>
+						}
+					>
+						<p className="text-item break-all text-ink" dir="ltr">
+							{linkDialog.shown.url}
+						</p>
+					</DialogSheet>,
+					document.body,
+				)}
+		</>
 	);
 }

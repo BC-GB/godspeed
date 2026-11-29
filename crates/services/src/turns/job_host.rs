@@ -9,6 +9,7 @@ use std::task::Context;
 use futures_util::future::BoxFuture;
 use futures_util::task::noop_waker_ref;
 use gs_base::tasks::detach;
+use gs_agent::fs_tools::access::FileAccess;
 use gs_agent::subagents::aborts::JobAborts;
 use gs_agent::subagents::headless::{HeadlessApi, get_headless};
 use gs_agent::subagents::job_agent::JobAgent;
@@ -19,6 +20,7 @@ use gs_pdf::Pdf;
 use gs_store::chats::ChatStore;
 use gs_store::jobs::JobStore;
 
+use super::lesson_setup::lesson_file_access;
 use super::turn_work;
 use crate::App;
 use crate::jobs::asks::{AskedOn, approve_on};
@@ -49,6 +51,11 @@ impl JobHost for AppJobs {
 		&self.0.pdf
 	}
 
+	fn file_access(&self, chat_id: &str) -> FileAccess {
+		let chat = self.chat_store().get_chat(chat_id);
+		lesson_file_access(&self.0, Some(chat_id), chat.as_ref().and_then(|chat| chat["spaceId"].as_str()))
+	}
+
 	fn job_aborts(&self) -> &JobAborts {
 		&self.0.jobs.aborts
 	}
@@ -70,9 +77,10 @@ impl JobHost for AppJobs {
 		Box::pin(async { Ok(()) })
 	}
 
-	fn kept_pages(&self, path: &Path) -> BoxFuture<'static, Option<KeptPages>> {
-		let (app, path) = (self.0.clone(), path.to_owned());
-		Box::pin(async move { kept_pages_at(&app, &path).await })
+	fn kept_pages(&self, chat_id: &str, path: &Path, fingerprint: &str) -> BoxFuture<'static, Option<KeptPages>> {
+		let chat = self.chat_store().get_chat(chat_id);
+		let (app, path, fingerprint) = (self.0.clone(), path.to_owned(), fingerprint.to_owned());
+		Box::pin(async move { kept_pages_at(&app, chat?["spaceId"].as_str()?, &path, &fingerprint).await })
 	}
 
 	fn keep_page(&self, file: &KeptPages, page: u32, markdown: &str) -> Result<(), String> {

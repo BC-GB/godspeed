@@ -2,6 +2,8 @@
 //! its generated types (`codex app-server generate-ts --experimental`, v2). Client tools are an
 //! experimental part of that protocol, so what may change is kept in this one file.
 
+use std::path::Path;
+
 use gs_json::{Json, Obj, json};
 
 use crate::event::{Ask, Part, ToolCall, ToolReply, Usage, Verdict, token_count};
@@ -21,10 +23,14 @@ pub(crate) const TURN_START: &str = "turn/start";
 pub(crate) const TURN_STEER: &str = "turn/steer";
 pub(crate) const TURN_INTERRUPT: &str = "turn/interrupt";
 
-/// Codex's usual Auto: commands run without asking and may write only in the session's folder
-/// (the thread's cwd), and Codex asks the learner before it needs more than that.
-const SANDBOX: &str = "workspace-write";
-const APPROVAL_POLICY: &str = "on-request";
+/// The native runtime has its own account connection. Model tools read learner files only
+/// through godspeed's separately scoped tools.
+const APPROVAL_POLICY: &str = "never";
+
+pub(crate) fn study_permissions_active(result: &Json, permissions: &str) -> bool {
+	let profile = &result["activePermissionProfile"];
+	profile["id"].as_str() == Some(permissions) && profile["extends"].is_null() && result["approvalPolicy"].as_str() == Some(APPROVAL_POLICY)
+}
 
 /// Client tools (`dynamicTools`) are behind the experimental flag.
 pub(crate) fn initialize(version: &str) -> Json {
@@ -38,9 +44,22 @@ pub(crate) fn initialize(version: &str) -> Json {
 /// settings folder holds none of the learner's setup, but Codex still adds by default: the ChatGPT
 /// apps of the account signed in, sub-agents, a list of skills (the learner's `~/.agents/skills`
 /// among them), and the folder's AGENTS.md.
-fn thread_config() -> Json {
+fn thread_config(permissions: &str) -> Json {
 	json!({
 		"features.apps": false,
+		"features.hooks": false,
+		"features.shell_tool": false,
+		"features.shell_snapshot": false,
+		"features.view_image": false,
+		"features.plugins": false,
+		"features.skill_mcp_dependency_install": false,
+		"features.request_permissions_tool": false,
+		"permissions": {
+			(permissions): {
+				"filesystem": { ":minimal": "read" },
+				"network": { "enabled": false },
+			},
+		},
 		"agents.enabled": false,
 		"skills.include_instructions": false,
 		"project_doc_max_bytes": 0,
@@ -71,28 +90,29 @@ fn tools(spec: &SessionSpec) -> Json {
 
 /// The settings a thread starts and resumes with. The tools are kept with a thread, so a resume
 /// cannot name them.
-fn settings(spec: &SessionSpec) -> Obj {
+fn settings(spec: &SessionSpec, cwd: &Path, permissions: &str) -> Obj {
 	let mut settings = Obj::new();
-	settings.insert("cwd", spec.cwd.to_string_lossy().into_owned());
+	settings.insert("cwd", cwd.to_string_lossy().into_owned());
 	settings.insert("model", spec.model.clone());
-	settings.insert("sandbox", SANDBOX);
+	settings.insert("permissions", permissions);
 	settings.insert("approvalPolicy", APPROVAL_POLICY);
 	settings.insert("developerInstructions", spec.instructions.clone());
-	settings.insert("config", thread_config());
+	settings.insert("config", thread_config(permissions));
 	settings
 }
 
-pub(crate) fn thread_start(spec: &SessionSpec) -> Json {
-	let mut params = settings(spec);
+pub(crate) fn thread_start(spec: &SessionSpec, cwd: &Path, permissions: &str) -> Json {
+	let mut params = settings(spec, cwd, permissions);
+	params.insert("environments", json!([]));
 	params.insert("dynamicTools", tools(spec));
 	params.insert("ephemeral", !spec.persist);
 	Json::Obj(params)
 }
 
-pub(crate) fn thread_resume(thread: &str, spec: &SessionSpec) -> Json {
+pub(crate) fn thread_resume(thread: &str, spec: &SessionSpec, cwd: &Path, permissions: &str) -> Json {
 	let mut params = Obj::new();
 	params.insert("threadId", thread);
-	params.extend(settings(spec));
+	params.extend(settings(spec, cwd, permissions));
 	// Only new turns matter; the history stays with Codex.
 	params.insert("excludeTurns", true);
 	Json::Obj(params)
@@ -119,7 +139,7 @@ fn input(parts: &[Part]) -> Json {
 
 /// A model picked since the last turn goes with the next one, and stays for the turns after.
 pub(crate) fn turn_start(thread: &str, parts: &[Part], model: Option<&str>) -> Json {
-	let mut params = json!({ "threadId": thread, "input": input(parts) });
+	let mut params = json!({ "threadId": thread, "input": input(parts), "environments": [] });
 	if let Some(model) = model {
 		params.set("model", model);
 	}
@@ -341,9 +361,9 @@ mod tests {
 	fn a_jobs_thread_started_or_resumed_reads_no_agents_md_from_its_folder() {
 		// A cheat sheet works in a folder inside the godspeed folder, which has an AGENTS.md.
 		let job = SessionSpec { persist: false, ..crate::test_peer::spec(None) };
-		let started = thread_start(&job);
+		let started = thread_start(&job, &job.cwd, "test-profile");
 		assert_eq!((started["config"]["project_doc_max_bytes"].as_i64(), started["ephemeral"].as_bool()), (Some(0), Some(true)));
-		assert_eq!(thread_resume("thr_1", &job)["config"]["project_doc_max_bytes"].as_i64(), Some(0));
+		assert_eq!(thread_resume("thr_1", &job, &job.cwd, "test-profile")["config"]["project_doc_max_bytes"].as_i64(), Some(0));
 	}
 
 	#[test]

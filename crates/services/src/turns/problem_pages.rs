@@ -14,7 +14,7 @@ use gs_pdf::{Found, Piece};
 use super::homework::deadline_of;
 use crate::App;
 use crate::app::reading_pages::is_pdf;
-use crate::spaces::space_card::space_file_path;
+use crate::spaces::file_source::FileSource;
 
 /// The lesson's own space (none outside a space) and, in homework, its deadline, whose assignment
 /// file is the default source.
@@ -45,7 +45,7 @@ fn piece_json(file_id: &str, piece: &Piece) -> Result<Json, String> {
 impl SpacePages {
 	/// The file the problem is printed in and where it is on disk: the source's own, else the
 	/// deadline's assignment file. Why not, in words for the teacher.
-	async fn pdf_of(&self, source: &Json) -> Result<(String, String), String> {
+	async fn pdf_of(&self, source: &Json) -> Result<(String, FileSource), String> {
 		let space = self.space_id.as_deref().and_then(|id| self.app.stores.spaces.get_space(id)).ok_or("This lesson is not in a space, so there is no file to show a page of; type the problem instead.")?;
 		let named = source["fileId"].as_str().filter(|id| !id.is_empty());
 		let assignment = || {
@@ -58,7 +58,7 @@ impl SpacePages {
 		if !is_pdf(Path::new(name)) {
 			return Err(format!("{name} is not a PDF; type the problem instead."));
 		}
-		let path = space_file_path(&self.app, &space, file).filter(|path| Path::new(path).is_file()).ok_or_else(|| format!("{name} cannot be read from disk; type the problem instead."))?;
+		let path = FileSource::open(&self.app, &space, file).await.map_err(|_| format!("{name} cannot be read from disk; type the problem instead."))?;
 		Ok((file_id.to_owned(), path))
 	}
 
@@ -67,7 +67,7 @@ impl SpacePages {
 		let page = source["page"].as_f64().filter(|n| n.fract() == 0.0 && (1.0..=f64::from(u32::MAX)).contains(n)).ok_or("page must be a whole number from 1")? as u32;
 		let starts = source["starts"].as_str().map(str::trim).filter(|words| !words.is_empty()).ok_or("starts must hold the problem's first words")?;
 		let ends = source["ends"].as_str().map(str::trim).filter(|words| !words.is_empty());
-		let look = |number: u32| self.app.pdf.find_piece(Path::new(&path), number, starts.to_owned(), ends.map(str::to_owned), |text, words| find_start(text, words).ok());
+		let look = |number: u32| self.app.pdf.find_piece(path.path(), number, starts.to_owned(), ends.map(str::to_owned), |text, words| find_start(text, words).ok());
 		let found = look(page).await.map_err(|why| format!("Page {page} could not be read: {why}"))?;
 		let found = match found {
 			// A page off by one is a common slip: the page before and the page after get one look each.

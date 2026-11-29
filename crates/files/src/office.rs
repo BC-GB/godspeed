@@ -13,13 +13,11 @@ use gs_base::text::{from_utf8_lossy, trim};
 use crate::entities::decode_entities;
 use crate::ioerr::read_file_limited;
 use crate::zipfile::{ZIP_LIMIT, Zip};
+use crate::{MAX_DOCUMENT_ENTRIES, MAX_EXTRACTED_TEXT_BYTES, MAX_SOURCE_FILE_BYTES};
 
 const NOT_OFFICE: &str = "This file can't be opened as a Word or PowerPoint file. Save it again as .docx, .pptx or PDF.";
-const MAX_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_ARCHIVE_ENTRIES: usize = 8192;
 const MAX_XML_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TOTAL_XML_BYTES: usize = 32 * 1024 * 1024;
-const MAX_TEXT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_TEXT_RUNS: usize = 65_536;
 const MAX_SLIDES: usize = 2048;
 
@@ -89,7 +87,7 @@ fn xml_text(xml: &str, run: &Re) -> Result<String, String> {
 		} else {
 			out.push('\n');
 		}
-		if out.len() > MAX_TEXT_BYTES {
+		if out.len() > MAX_EXTRACTED_TEXT_BYTES {
 			return Err(ZIP_LIMIT.to_owned());
 		}
 	}
@@ -106,8 +104,8 @@ fn docx_text(parts: &mut OfficeParts) -> Result<String, String> {
 fn rel_targets(parts: &mut OfficeParts, part: &str) -> Result<Vec<(String, String)>, String> {
 	let folder = posix::dirname(part);
 	let rels = parts.read_text(&posix::join(&[&folder, "_rels", &format!("{}.rels", posix::basename(part))]))?;
-	let matches = RELATIONSHIP.captures_up_to(&rels.unwrap_or_default(), MAX_ARCHIVE_ENTRIES + 1);
-	if matches.len() > MAX_ARCHIVE_ENTRIES {
+	let matches = RELATIONSHIP.captures_up_to(&rels.unwrap_or_default(), MAX_DOCUMENT_ENTRIES + 1);
+	if matches.len() > MAX_DOCUMENT_ENTRIES {
 		return Err(ZIP_LIMIT.to_owned());
 	}
 	let mut out = Vec::new();
@@ -176,7 +174,7 @@ fn pptx_text(parts: &mut OfficeParts) -> Result<String, String> {
 		let notes = if notes.is_empty() { notes } else { format!("Notes:\n{notes}") };
 		let lines = [format!("--- Slide {} ---", i + 1), body, notes];
 		let slide = lines.into_iter().filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
-		if text.len() + slide.len() + if i == 0 { 0 } else { 2 } > MAX_TEXT_BYTES {
+		if text.len() + slide.len() + if i == 0 { 0 } else { 2 } > MAX_EXTRACTED_TEXT_BYTES {
 			return Err(ZIP_LIMIT.to_owned());
 		}
 		if i != 0 {
@@ -190,8 +188,8 @@ fn pptx_text(parts: &mut OfficeParts) -> Result<String, String> {
 /// A .docx or .pptx file's text. The error is a plain message for files that aren't really
 /// Word/PowerPoint files or are password-protected.
 pub fn office_text(file: &Path) -> Result<String, String> {
-	let bytes = read_file_limited(file, MAX_ARCHIVE_BYTES, ZIP_LIMIT)?;
-	let zip = Zip::open_limited(bytes, NOT_OFFICE, MAX_ARCHIVE_ENTRIES)?;
+	let bytes = read_file_limited(file, MAX_SOURCE_FILE_BYTES, ZIP_LIMIT)?;
+	let zip = Zip::open_limited(bytes, NOT_OFFICE, MAX_DOCUMENT_ENTRIES)?;
 	let mut parts = OfficeParts { zip, remaining_bytes: MAX_TOTAL_XML_BYTES };
 	let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
 	if posix::extname(&name).to_lowercase() == ".pptx" {

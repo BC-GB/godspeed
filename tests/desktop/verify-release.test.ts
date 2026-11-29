@@ -331,11 +331,12 @@ describe("release gate: workflow wiring", () => {
 	const verify = workflow.jobs.verify;
 	const readers = ["List every release, drafts included", "Download the four update feeds"];
 
-	it("can see drafts after the feeds are up, only on real tag pushes", () => {
+	it("can see drafts after the release upload, only when a release tag was resolved", () => {
 		assert.ok(verify);
-		assert.deepEqual(verify.needs, ["quality", "checks", "feeds"]);
-		assert.equal(workflow.jobs.feeds.needs, "package");
-		assert.equal(verify.if, "github.event_name == 'push'");
+		assert.deepEqual(verify.needs, ["source", "upload"]);
+		assert.deepEqual(workflow.jobs.upload.needs, ["source", "draft", "feeds"]);
+		assert.deepEqual(workflow.jobs.feeds.needs, ["source", "package"]);
+		assert.equal(verify.if, "needs.source.outputs.tag != ''");
 		// GitHub's release-list API hides drafts from read-only tokens.
 		assert.deepEqual(verify.permissions, { contents: "write" });
 		assert.equal(verify.env?.GH_TOKEN, undefined);
@@ -360,10 +361,10 @@ describe("release gate: workflow wiring", () => {
 
 	it("checks out the tagged revision and runs select and verify", () => {
 		const checkout = verify.steps.find((step: any) => step.uses?.startsWith("actions/checkout"));
-		assert.deepEqual(checkout.with, { ref: "${{ github.sha }}", "persist-credentials": false });
+		assert.deepEqual(checkout.with, { ref: "${{ needs.source.outputs.commit }}", "persist-credentials": false });
 		const final = verify.steps.find((step: any) => step.run?.includes("verify-release.ts verify"));
 		assert.ok(verify.steps.find((step: any) => step.run?.includes("verify-release.ts select")) && final);
-		assert.match(final.run, /--tag "\$GITHUB_REF_NAME"/);
+		assert.match(final.run, /--tag "\$RELEASE_TAG"/);
 		for (const step of verify.steps) assert.equal(step.run?.includes("create") ?? false, false, String(step.name));
 	});
 
@@ -373,20 +374,12 @@ describe("release gate: workflow wiring", () => {
 		assert.match(download.run, /releases\/assets\/\$id/);
 	});
 
-	it("saves no build cache on a tag, where no other run could restore it", () => {
-		const caches = Object.values<any>(workflow.jobs).flatMap((job) => (job.steps ?? []).filter((step: any) => step.uses?.startsWith("Swatinem/rust-cache")));
-		assert.ok(caches.length > 0);
-		for (const step of caches) assert.equal(step.with?.["save-if"], "${{ github.ref_type != 'tag' }}");
-	});
-
-	it("never publishes, and uploads only on tag pushes", () => {
+	it("uploads only from the tagged release job and leaves the release as a draft", () => {
 		const text = fs.readFileSync(path.join(repoRoot, ".github", "workflows", "release.yml"), "utf8");
 		assert.doesNotMatch(text, /draft:\s*false|--draft=false|gh release edit|updateRelease\(\{[^}]*draft/);
-		for (const job of Object.values<any>(workflow.jobs)) {
-			for (const step of job.steps ?? []) {
-				if (/gh release upload/.test(step.run ?? "")) assert.match(step.if, /github\.event_name == 'push'/, String(step.name));
-			}
-		}
+		const uploaders = Object.entries<any>(workflow.jobs).filter(([, job]) => job.steps.some((step: any) => /gh release upload/.test(step.run ?? "")));
+		assert.deepEqual(uploaders.map(([name]) => name), ["upload"]);
+		assert.equal(workflow.jobs.upload.if, "needs.source.outputs.tag != ''");
 	});
 });
 

@@ -38,19 +38,18 @@ async fn list(State(app): State<Arc<App>>) -> Result<Response, Unhandled> {
 	Ok(json(200, &json!({ "plugins": list_plugins(&app)? })))
 }
 
-/// godspeed's checked list: `{ plugins: [{ id, repo, tag, name, description, lesson?, space?, network, uses }] }`,
+/// godspeed's checked list: `{ plugins: [{ id, repo, tag, commit, name, description, lesson?, space?, network, uses }] }`,
 /// empty when it can't be read.
 async fn listed(State(app): State<Arc<App>>) -> Result<Response, Unhandled> {
 	Ok(json(200, &json!({ "plugins": listed_plugins(&app).await })))
 }
 
-/// `{ from: "folder", folder }` or `{ from: "list", id }` (an add or an update): `{ plugin }`.
+/// `{ from: "folder", folder }` or `{ from: "list", id, repo, tag, commit, path? }`: `{ plugin }`.
 async fn install(State(app): State<Arc<App>>, body: Body) -> Result<Response, Unhandled> {
 	let body = json_body(body).await.unwrap_or(Json::Null);
-	let text = |key: &str| body[key].as_str().unwrap_or_default().to_owned();
 	let installed = match body["from"].as_str() {
-		Some("folder") => install_from_folder(&app, &text("folder")),
-		Some("list") => install_from_list(&app, &text("id")).await,
+		Some("folder") => install_from_folder(&app, body["folder"].str_or_empty()),
+		Some("list") => install_from_list(&app, &body).await,
 		_ => return Ok(error(400, "Say where the plugin comes from: folder or list.")),
 	};
 	answer(installed, "plugin")
@@ -117,7 +116,7 @@ mod tests {
 		assert_eq!((status, out["plugin"]["values"].clone()), (200, json!({ "hard": false })));
 		assert_eq!(read(install(State(app.clone()), body(json!({ "from": "disk" }))).await).await.0, 400);
 		// A list file, so nothing here reaches GitHub.
-		gs_base::fsx::write_text_atomic(&root.join("plugins.json"), r#"{ "version": 1, "plugins": [{ "id": "quiz", "repo": "me/quiz", "tag": "v1", "name": "Quiz", "description": "Quick quiz.", "space": { "label": "Quiz" } }] }"#).unwrap();
+		gs_base::fsx::write_text_atomic(&root.join("plugins.json"), r#"{ "version": 1, "plugins": [{ "id": "quiz", "repo": "me/quiz", "tag": "v1", "commit": "0123456789abcdef0123456789abcdef01234567", "name": "Quiz", "description": "Quick quiz.", "space": { "label": "Quiz" } }] }"#).unwrap();
 		gs_services::plugins::read_list_from(&app, root.join("plugins.json"));
 		assert_eq!(read(listed(State(app.clone())).await).await.1["plugins"][0]["tag"], json!("v1"));
 		let (status, out) = read(install(State(app.clone()), body(json!({ "from": "list", "id": "other" }))).await).await;

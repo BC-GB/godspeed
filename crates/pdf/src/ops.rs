@@ -5,10 +5,15 @@ use gs_base::re::{self, Re};
 use gs_base::regexp::new_regexp;
 use gs_base::text::{trim, trim_start};
 use gs_json::{Json, json};
+use pdfium_render::prelude::Pdfium;
 
 use crate::open::{open, page, page_count, page_size};
-use crate::text::page_text;
+use crate::text::{add_text, page_text};
 use crate::worker::Pdf;
+use crate::wire;
+
+const MAX_SEARCH_HITS: usize = 1000;
+const TOO_MANY_HITS: &str = "The PDF search has too many matches.";
 
 /// Page count and the first page's width over height.
 #[derive(Debug, Clone, PartialEq)]
@@ -92,59 +97,87 @@ pub fn parse_page_spec(spec: &str, total: u32) -> Vec<u32> {
 impl Pdf {
 	/// Cheap validity check: opens the file and nothing else. Garbage files give pdf.js's error.
 	pub async fn pdf_probe(&self, file: &Path) -> Result<(), String> {
+		if self.is_isolated() {
+			self.run_isolated(file, json!({ "operation": "probe" }), None).await?;
+			return Ok(());
+		}
 		let file = file.to_owned();
-		self.run(move |pdfium| open(pdfium, &file).map(|_| ())).await
+		self.run_local(move |pdfium| probe(pdfium, &file)).await
 	}
 
 	/// Page count and the first page's width over height.
 	pub async fn pdf_shape(&self, file: &Path) -> Result<PdfShape, String> {
+		if self.is_isolated() {
+			return wire::shape(self.run_isolated(file, json!({ "operation": "shape" }), None).await?);
+		}
 		let file = file.to_owned();
-		self.run(move |pdfium| {
-			let doc = open(pdfium, &file)?;
-			let first = page(&doc, 1)?;
-			let (width, height) = page_size(&first);
-			Ok(PdfShape { page_count: page_count(&doc), aspect: width / height })
-		})
-		.await
+		self.run_local(move |pdfium| shape(pdfium, &file)).await
 	}
 
 	/// Every page's `(width, height)` in points, as pdf.js's viewport at scale 1 gives them
 	/// (cheat-sheet-pdf.ts reads them to check a sheet).
 	pub async fn pdf_page_sizes(&self, file: &Path) -> Result<Vec<(f64, f64)>, String> {
+		if self.is_isolated() {
+			return wire::page_sizes(self.run_isolated(file, json!({ "operation": "page_sizes" }), None).await?);
+		}
 		let file = file.to_owned();
-		self.run(move |pdfium| {
-			let doc = open(pdfium, &file)?;
-			(1..=page_count(&doc)).map(|number| Ok(page_size(&page(&doc, number)?))).collect()
-		})
-		.await
+		self.run_local(move |pdfium| page_sizes(pdfium, &file)).await
 	}
 
 	/// Find `query` (a regex, or plain text when `literal`) on every page, ignoring case, with
 	/// `context_lines` (default 3) lines around each hit.
 	pub async fn pdf_search(&self, file: &Path, query: &str, context_lines: Option<f64>, literal: bool) -> Result<Vec<PdfSearchHit>, String> {
+		let context = context_lines.unwrap_or(3.0);
+		if self.is_isolated() {
+			let request = json!({ "operation": "search", "query": query, "context": wire::encode_number(context), "literal": literal });
+			return wire::search_hits(self.run_isolated(file, request, None).await?);
+		}
 		let pattern = if literal {
 			Re::new(&re::escape(query), "i")
 		} else {
 			new_regexp(query, "i").map_err(|message| format!("Invalid regex: {message}"))?
 		};
-		let context = context_lines.unwrap_or(3.0);
 		let file = file.to_owned();
-		self.run(move |pdfium| {
-			let doc = open(pdfium, &file)?;
-			let mut hits = Vec::new();
-			for number in 1..=page_count(&doc) {
-				let text = page_text(&page(&doc, number)?)?;
-				let lines: Vec<&str> = text.split('\n').collect();
-				for (at, line) in lines.iter().enumerate() {
-					if pattern.test(line) {
-						hits.push(PdfSearchHit { page: number, line: at as u32 + 1, context: context_around(&lines, at, context) });
-					}
-				}
-			}
-			Ok(hits)
-		})
-		.await
+		self.run_local(move |pdfium| search(pdfium, &file, pattern, context)).await
 	}
+}
+
+pub(crate) fn probe(pdfium: &Pdfium, file: &Path) -> Result<(), String> {
+	open(pdfium, file).map(|_| ())
+}
+
+pub(crate) fn shape(pdfium: &Pdfium, file: &Path) -> Result<PdfShape, String> {
+	let doc = open(pdfium, file)?;
+	let first = page(&doc, 1)?;
+	let (width, height) = page_size(&first);
+	Ok(PdfShape { page_count: page_count(&doc), aspect: width / height })
+}
+
+pub(crate) fn page_sizes(pdfium: &Pdfium, file: &Path) -> Result<Vec<(f64, f64)>, String> {
+	let doc = open(pdfium, file)?;
+	(1..=page_count(&doc)).map(|number| Ok(page_size(&page(&doc, number)?))).collect()
+}
+
+pub(crate) fn search(pdfium: &Pdfium, file: &Path, pattern: Re, context: f64) -> Result<Vec<PdfSearchHit>, String> {
+	let doc = open(pdfium, file)?;
+	let mut hits = Vec::new();
+	let (mut total_text, mut total_output) = (0, 0);
+	for number in 1..=page_count(&doc) {
+		let text = page_text(&page(&doc, number)?)?;
+		add_text(&mut total_text, &text)?;
+		let lines: Vec<&str> = text.split('\n').collect();
+		for (at, line) in lines.iter().enumerate() {
+			if pattern.test(line) {
+				if hits.len() >= MAX_SEARCH_HITS {
+					return Err(TOO_MANY_HITS.to_owned());
+				}
+				let context = context_around(&lines, at, context);
+				add_text(&mut total_output, &context)?;
+				hits.push(PdfSearchHit { page: number, line: at as u32 + 1, context });
+			}
+		}
+	}
+	Ok(hits)
 }
 
 /// The lines from `context` before `at` to `context` after it, `slice` rules and all.

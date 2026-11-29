@@ -14,11 +14,10 @@ const MISTAKES_MAX: usize = 6;
 const MISTAKE_CHARS: i64 = 160;
 /// Most info files named in a request: the syllabus first, the rest counted.
 const INFO_FILES_NAMED: usize = 8;
-/// Most working folder files named in a request.
-const FOLDER_FILES_NAMED: usize = 12;
-/// The chat a request carries: its last few messages, each cut short.
+/// Recent messages and how much text to keep for revisions.
 const EARLIER_SENT: usize = 8;
 const EARLIER_CHARS: i64 = 500;
+const EARLIER_DRAFT_CHARS: i64 = 16_000;
 
 /// One line of at most `max` UTF-16 units, cut with an ellipsis.
 fn one_line(raw: &str, max: i64) -> String {
@@ -87,14 +86,11 @@ fn info_file_list(files: &[&str]) -> String {
 	named_list(&sorted, INFO_FILES_NAMED)
 }
 
-fn folder_text(r: &Json, current: Option<&Json>) -> String {
-	let names: Vec<&str> = r["folder"]["files"].items().iter().filter_map(Json::as_str).collect();
-	let files = if names.is_empty() { "It is empty.".to_owned() } else { format!("It has: {}.", named_list(&names, FOLDER_FILES_NAMED)) };
-	let path = r["folder"]["path"].str_or_empty();
+fn version_text(current: Option<&Json>) -> String {
 	match current {
-		None => format!("Working folder: {path}\n{files} There is no sheet yet. Keep its source here so later changes can edit it."),
+		None => "There is no imported PDF yet.".to_owned(),
 		Some(v) => format!(
-			"Working folder: {path}\n{files} The sheet now is version {} ({}), made from the source here. To change it, edit that source and keep the rest as it is.",
+			"The imported PDF is version {} ({}).",
 			number(&v["n"]),
 			page_size_label(v["pages"].items())
 		),
@@ -109,12 +105,16 @@ fn earlier_text(messages: &[Json]) -> String {
 	let lines: Vec<String> = messages[messages.len().saturating_sub(EARLIER_SENT)..]
 		.iter()
 		.map(|m| {
-			let said = one_line(m["text"].str_or_empty(), EARLIER_CHARS);
+			let raw = text::trim(m["text"].str_or_empty());
 			if m["role"].as_str() == Some("you") {
+				let said = one_line(raw, EARLIER_CHARS);
 				return format!("Learner: {}", if said.is_empty() { "(files only)" } else { &said });
 			}
-			let made = if m["version"].truthy() { format!("[made version {}]", number(&m["version"])) } else { String::new() };
-			format!("You: {}", [said, made].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" "))
+			if m["version"].truthy() {
+				return format!("You: {} [made version {}]", one_line(raw, EARLIER_CHARS), number(&m["version"]));
+			}
+			let draft = if text::len16(raw) as i64 <= EARLIER_DRAFT_CHARS { raw.to_owned() } else { format!("{}…", text::slice16(raw, 0, Some(EARLIER_DRAFT_CHARS - 1))) };
+			format!("You:\n{draft}")
 		})
 		.collect();
 	if lines.is_empty() { String::new() } else { format!("The chat so far, oldest first:\n{}", lines.join("\n")) }
@@ -141,10 +141,10 @@ fn topic_lines(t: &Json, first_sheet: bool) -> String {
 }
 
 /// The request's text: the exam, the sheet's rules, the topics with readiness and facts, the
-/// mistakes, the working folder, the chat so far, what the learner is on and points at, and their
+/// mistakes, the current PDF, the chat so far, what the learner points at, and their
 /// message last.
 ///
-/// `r` is `{ title, date, spaceNotes, infoFiles, rules, topics, mistakes, folder: { path, files },
+/// `r` is `{ title, date, spaceNotes, infoFiles, rules, topics, mistakes,
 /// versions, earlier, message }`; a topic is `{ id, name, status, mistakes, facts: [{ name,
 /// statement }] }`.
 pub fn cheat_sheet_request_text(r: &Json) -> String {
@@ -189,7 +189,7 @@ pub fn cheat_sheet_request_text(r: &Json) -> String {
 			};
 			format!("Mistakes from practice:\n{}", mistakes.iter().map(line).collect::<Vec<_>>().join("\n"))
 		},
-		folder_text(r, current),
+		version_text(current),
 		earlier_text(r["earlier"].items()),
 		if m["region"].truthy() { region_line(&m["region"], versions, current) } else { String::new() },
 		{
@@ -233,7 +233,6 @@ mod tests {
 			"rules": [{ "text": "A4", "at": "t" }],
 			"topics": [{ "id": "t1", "name": "Sums", "status": "weak", "mistakes": 2, "facts": [{ "name": "Gauss", "statement": "1+2+...+n" }] }],
 			"mistakes": [{ "topicId": "t1", "text": "What is 1+1?", "kind": "wrong", "at": "t" }],
-			"folder": { "path": "/g/CSE", "files": [] },
 			"versions": [],
 			"earlier": [],
 			"message": { "id": "m", "role": "you", "text": " make it ", "at": "t" }
@@ -241,17 +240,18 @@ mod tests {
 		let first = cheat_sheet_request_text(&r);
 		assert_eq!(
 			first,
-			"Cheat sheet for: CSE 21 Midterm on 2026-11-20\nAbout the space: Uses Rosen.\nSpace info files (the rules are likely here): Syllabus.pdf, notes.pdf\n\nThis sheet's rules (follow every one):\n- A4\n\nTopics on this exam (name | how the learner does), with some of the space's facts:\nSums | weak, 2 mistakes\n  - Gauss: 1+2+...+n\n\nMistakes from practice:\n- answered wrong (Sums): \"What is 1+1?\"\n\nWorking folder: /g/CSE\nIt is empty. There is no sheet yet. Keep its source here so later changes can edit it.\n\nThe learner says:\nmake it"
+			"Cheat sheet for: CSE 21 Midterm on 2026-11-20\nAbout the space: Uses Rosen.\nSpace info files (the rules are likely here): Syllabus.pdf, notes.pdf\n\nThis sheet's rules (follow every one):\n- A4\n\nTopics on this exam (name | how the learner does), with some of the space's facts:\nSums | weak, 2 mistakes\n  - Gauss: 1+2+...+n\n\nMistakes from practice:\n- answered wrong (Sums): \"What is 1+1?\"\n\nThere is no imported PDF yet.\n\nThe learner says:\nmake it"
 		);
 		let page = json!({ "widthPt": 612, "heightPt": 792 });
 		let mut r = r.as_obj().cloned().unwrap();
 		r.insert("versions", json!([{ "n": 2, "prompt": "p", "at": "t", "pages": [page] }]));
-		r.insert("earlier", json!([{ "role": "you", "text": "", "files": [] }, { "role": "agent", "text": "Done", "version": 2 }]));
+		let draft = "## Front\n- One formula\n## Back\n- Another formula.";
+		r.insert("earlier", json!([{ "role": "you", "text": "", "files": [] }, { "role": "agent", "text": "Done", "version": 2 }, { "role": "agent", "text": draft }]));
 		r.insert("message", json!({ "text": "", "region": { "n": 1, "page": 1, "x": 0.1, "y": 0.1, "w": 0.3, "h": 0.2 }, "about": { "kind": "problem", "session": "HW 4", "text": "Find x", "work": " x = 2 " } }));
 		let later = cheat_sheet_request_text(&Json::Obj(r));
 		assert!(later.contains("Topics on this exam (name | how the learner does):\nSums | weak, 2 mistakes\n\n"));
-		assert!(later.contains("It is empty. The sheet now is version 2 (Letter, one side), made from the source here."));
-		assert!(later.contains("The chat so far, oldest first:\nLearner: (files only)\nYou: Done [made version 2]\n\n"));
+		assert!(later.contains("The imported PDF is version 2 (Letter, one side)."));
+		assert!(later.contains(&format!("The chat so far, oldest first:\nLearner: (files only)\nYou: Done [made version 2]\nYou:\n{draft}\n\n")));
 		assert!(!later.contains("HW 4"), "a message carries no session problem");
 		assert!(later.contains("They pointed at version 1, page 1, from 10% to 40% across and 10% to 30% down. The first picture shows that part. That is an older version; the sheet now is version 2.\n\n"));
 		assert!(later.ends_with("The learner says:\n(no words, only the files)"));

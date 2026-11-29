@@ -1,4 +1,5 @@
-//! PDF reading through pdfium on one dedicated thread: text, shape, search, extracts and page images.
+//! PDF reading through Pdfium in bounded one-job worker processes: text, shape, search, extracts
+//! and page images. Direct crate tests use one dedicated thread instead.
 //!
 //! Every call is a method on [`Pdf`] (`app.pdf`), named after the TypeScript function it replaces:
 //! `text`, `pdf_extract`, `pdf_probe`, `pdf_shape`, `pdf_info`, `pdf_search`, `render_pdf_pages`.
@@ -6,6 +7,7 @@
 
 mod info;
 mod open;
+mod wire;
 
 pub mod ops;
 pub mod piece;
@@ -20,5 +22,5 @@ pub use info::{PdfInfo, may_hold_broken_formulas};
 pub use ops::{PdfSearchHit, PdfShape};
 pub use piece::{Found, Piece};
 pub use render::{PageCrop, RenderedPdfPage};
-pub use open::TOO_LARGE;
+pub use open::{MAX_PDF_BYTES, TOO_LARGE};
 pub use worker::{BUSY, Pdf};

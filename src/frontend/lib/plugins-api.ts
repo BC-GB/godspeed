@@ -30,12 +30,11 @@ export type SettingValue = boolean | number | string;
 /** An installed plugin: its manifest, switch and setting values, and where it came from when that
  *  was godspeed's list; or why the manifest failed. */
 export type InstalledPlugin =
-	| { id: string; folder: string; manifest: PluginManifest; enabled: boolean; values: Record<string, SettingValue>; source?: { repo: string; tag: string; path?: string } }
+	| { id: string; folder: string; manifest: PluginManifest; enabled: boolean; values: Record<string, SettingValue>; source?: { repo: string; tag: string; commit?: string; path?: string } }
 	| { id: string; folder: string; error: string };
 
-/** A plugin on godspeed's checked list: its GitHub repo and tag, the repo's folder it is in when
- *  it isn't at the top, and a copy of fields of its manifest at that tag. */
-export type ListedPlugin = Pick<PluginManifest, "id" | "name" | "description" | "lesson" | "space" | "network" | "uses"> & { repo: string; tag: string; path?: string };
+/** A plugin on godspeed's checked list, including the exact revision reviewed. */
+export type ListedPlugin = Pick<PluginManifest, "id" | "name" | "description" | "lesson" | "space" | "network" | "uses"> & { repo: string; tag: string; commit: string; path?: string };
 
 export type PluginResult = { error: string; plugin: null } | { error: null; plugin: InstalledPlugin };
 
@@ -61,9 +60,9 @@ export async function fetchListed(): Promise<ListedPlugin[]> {
 	return error ? [] : (body as { plugins: ListedPlugin[] }).plugins;
 }
 
-/** Installs the listed tag of the plugin on the list: an add, or an update of one installed from it. */
-export function installListed(id: string): Promise<PluginResult> {
-	return pluginReply(send("/api/plugins", jsonInit("POST", { from: "list", id })));
+/** Installs the exact release selected from the list. */
+export function installListed({ id, repo, tag, commit, path }: ListedPlugin): Promise<PluginResult> {
+	return pluginReply(send("/api/plugins", jsonInit("POST", { from: "list", id, repo, tag, commit, path })));
 }
 
 /** Changes its switch and/or setting values; the plugin comes back as stored. */

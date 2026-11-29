@@ -143,7 +143,7 @@ impl Player {
 				let entry = self.threads.entry(thread.clone()).or_default();
 				entry.cwd = params["cwd"].str_or_empty().to_owned();
 				entry.key = key;
-				self.respond(id, json!({ "thread": { "id": thread }, "model": params["model"] })).await
+				self.respond(id, json!({ "thread": { "id": thread }, "model": params["model"], "approvalPolicy": "never", "activePermissionProfile": { "id": params["permissions"] } })).await
 			}
 			wire::TURN_START => {
 				let key = self.threads.get(&thread).and_then(|thread| thread.key.clone());

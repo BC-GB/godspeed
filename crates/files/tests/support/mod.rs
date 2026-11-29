@@ -9,7 +9,7 @@ impl TempDir {
 	pub fn new() -> TempDir {
 		let dir = std::env::temp_dir().join(format!("gs-files-test-{}", gs_base::ids::uuid()));
 		fs::create_dir_all(&dir).unwrap();
-		TempDir(dir)
+		TempDir(fs::canonicalize(dir).unwrap())
 	}
 
 	pub fn path(&self) -> &Path {

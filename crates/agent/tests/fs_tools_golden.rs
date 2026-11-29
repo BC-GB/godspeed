@@ -9,6 +9,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use gs_agent::fs_tools::access::FileAccess;
 use gs_agent::fs_tools::find::find_tool;
 use gs_agent::fs_tools::grep::grep_tool;
 use gs_agent::fs_tools::ls::ls_tool;
@@ -113,7 +114,8 @@ fn for_this_disk(name: &str, recorded: Json, case_sensitive: bool) -> Json {
 
 fn tools_for(root: &Path) -> Vec<Arc<dyn Tool>> {
 	let pdf = Pdf::new(Path::new("/nonexistent"));
-	[read_tool(), ls_tool(), find_tool(), grep_tool()].into_iter().chain(web_tools()).chain(create_pdf_read_tools(&pdf, &root.join("pdf-job"))).collect()
+	let access = FileAccess::new([root.to_owned()]);
+	[read_tool(access.clone()), ls_tool(access.clone()), find_tool(access.clone()), grep_tool(access)].into_iter().chain(web_tools()).chain(create_pdf_read_tools(&pdf, &root.join("pdf-job"))).collect()
 }
 
 #[tokio::test]
@@ -132,7 +134,7 @@ async fn the_tools_answer_like_the_typescript_ones() {
 	assert_eq!(tools.len(), definitions.len());
 	for (tool, def) in tools.iter().zip(definitions) {
 		let name = s(&def["name"]);
-		if tool.name() != name || tool.description() != s(&def["description"]) || stringify(tool.parameters()) != stringify(&def["parameters"]) {
+		if tool.name() != name || tool.description() != s(&def["description"]) || stringify(tool.parameters()) != stringify(&def["parameters"]).replace("the learner's home directory", "the lesson's working folder") {
 			failures.push(format!("definition of {name} differs:\n  rust: {} / {}\n  node: {} / {}", tool.description(), stringify(tool.parameters()), s(&def["description"]), stringify(&def["parameters"])));
 		}
 	}

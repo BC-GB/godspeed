@@ -48,6 +48,10 @@ impl JobHost for Host {
 	fn pdf(&self) -> &Pdf {
 		&self.pdf
 	}
+	fn file_access(&self, _chat_id: &str) -> FileAccess {
+		FileAccess::new([self.tmp.clone(), Path::new(env!("CARGO_MANIFEST_DIR")).to_owned()])
+	}
+
 	fn job_aborts(&self) -> &JobAborts {
 		&self.aborts
 	}
@@ -64,7 +68,7 @@ impl JobHost for Host {
 		self.delivered.lock().push(steer);
 		Box::pin(async { Err("no lesson in this test".to_owned()) })
 	}
-	fn kept_pages(&self, _path: &Path) -> BoxFuture<'static, Option<KeptPages>> {
+	fn kept_pages(&self, _chat_id: &str, _path: &Path, _fingerprint: &str) -> BoxFuture<'static, Option<KeptPages>> {
 		Box::pin(async { None })
 	}
 	fn keep_page(&self, _file: &KeptPages, _page: u32, _markdown: &str) -> Result<(), String> {

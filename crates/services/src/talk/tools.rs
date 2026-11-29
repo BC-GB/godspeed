@@ -36,6 +36,7 @@ fn input_schema(name: &str) -> Option<&'static Json> {
 pub struct ToolCall<'a> {
 	pub app: &'a Arc<App>,
 	pub caller: Option<&'a str>,
+	pub chat_id: Option<&'a str>,
 }
 
 /// A tool's space_id argument, checked: absent or "none" is No space; otherwise the space must

@@ -103,14 +103,6 @@ async fn a_declared_size_at_the_limit_is_read_and_a_short_body_is_cut() {
 }
 
 #[tokio::test]
-async fn a_body_over_the_limit_is_refused_after_reading() {
-	let folder = Folder::new();
-	let route = Route::ok("application/pdf", &vec![b'a'; LIMIT + 1]);
-	assert_eq!(download(route, "/a.pdf", &folder.0).await.unwrap_err(), "PDF too large (over 25 MB)");
-	assert!(folder.files().is_empty());
-}
-
-#[tokio::test]
 async fn a_missing_folder_gives_the_open_error_node_gives() {
 	let folder = Folder::new();
 	let missing = folder.0.join("gone");

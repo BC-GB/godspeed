@@ -213,7 +213,7 @@ impl Runtime {
 							let socket = tokio::net::UnixStream::connect(path).await.map_err(|_| "The isolated tutor is unavailable.".to_owned())?;
 							let (reader, writer) = socket.into_split();
 							let started = Started { reader: Box::new(reader), writer: Box::new(writer), process: None };
-							let connection = CodexConnection::start(started, self.trouble.clone(), true).await?;
+							let connection = CodexConnection::start(started, self.trouble.clone(), true, None).await?;
 							Ok(Connection::Codex(connection))
 						} => connection,
 						_ = gs_base::clock::sleep(5_000) => Err("The isolated tutor did not finish connecting.".to_owned()),
@@ -235,8 +235,10 @@ impl Runtime {
 					}
 				};
 				std::fs::create_dir_all(home).map_err(|err| format!("cannot make godspeed's Codex folder {}: {err}", home.display()))?;
-				let started = spawn("codex app-server", &launch, &codex_vars(env.vars().await, home))?;
-				Ok(Connection::Codex(CodexConnection::start(started, self.trouble.clone(), false).await?))
+				let directory = home.join("runtime");
+				std::fs::create_dir_all(&directory).map_err(|err| format!("cannot set up Codex's working folder: {err}"))?;
+				let started = spawn("codex app-server", &launch, &codex_vars(env.vars().await, home), Some(&directory))?;
+				Ok(Connection::Codex(CodexConnection::start(started, self.trouble.clone(), false, Some(directory)).await?))
 			}
 			Start::Claude { env, helper, own_command } => {
 				let program = match own_command {
@@ -245,12 +247,12 @@ impl Runtime {
 				};
 				let helper = helper_file(helper).map_err(|missing| format!("godspeed's Claude helper is missing: {}", missing.display()))?;
 				let node = env.find("node").await.ok_or(NO_NODE)?;
-				let started = spawn("claude helper", &Launch { program: node, args: vec![helper.into_os_string()] }, env.vars().await)?;
+				let started = spawn("claude helper", &Launch { program: node, args: vec![helper.into_os_string()] }, env.vars().await, None)?;
 				Ok(Connection::Claude(ClaudeConnection::start(started, program, self.trouble.clone())))
 			}
 			#[cfg(any(test, feature = "fake"))]
 			Start::Pipes(start) => Ok(match self.agent {
-				FolderAgent::Codex => Connection::Codex(CodexConnection::start(start(), self.trouble.clone(), false).await?),
+				FolderAgent::Codex => Connection::Codex(CodexConnection::start(start(), self.trouble.clone(), false, None).await?),
 				FolderAgent::Claude => Connection::Claude(ClaudeConnection::start(start(), ClaudeProgram::Path("claude".to_owned()), self.trouble.clone())),
 			}),
 		}
@@ -283,7 +285,7 @@ fn helper_to_run(bundled: &Path, named: Option<OsString>) -> PathBuf {
 
 /// How Codex is started: its app server, with Codex's own memories off, so godspeed's remember and
 /// forget notes are the teacher's only memory and no chat becomes material for Codex's.
-const APP_SERVER: [&str; 7] = ["app-server", "--disable", "memories", "-c", "memories.generate_memories=false", "-c", "memories.use_memories=false"];
+const APP_SERVER: [&str; 11] = ["app-server", "--disable", "memories", "-c", "memories.generate_memories=false", "-c", "memories.use_memories=false", "-c", "project_root_markers=[]", "-c", "features.hooks=false"];
 
 /// Codex's environment: the agent's, with godspeed's own settings folder in place of the learner's.
 pub(crate) fn codex_vars(vars: &[(OsString, OsString)], home: &Path) -> Vec<(OsString, OsString)> {
@@ -292,8 +294,8 @@ pub(crate) fn codex_vars(vars: &[(OsString, OsString)], home: &Path) -> Vec<(OsS
 	vars
 }
 
-fn spawn(label: &'static str, launch: &Launch, vars: &[(OsString, OsString)]) -> Result<Started, String> {
-	let (process, stdin, stdout) = AgentProcess::start(label, launch, vars)?;
+fn spawn(label: &'static str, launch: &Launch, vars: &[(OsString, OsString)], cwd: Option<&Path>) -> Result<Started, String> {
+	let (process, stdin, stdout) = AgentProcess::start_in(label, launch, vars, cwd)?;
 	Ok(Started { reader: Box::new(stdout), writer: Box::new(stdin), process: Some(process) })
 }
 

@@ -14,6 +14,7 @@ pub mod homework;
 mod job_host;
 pub(crate) mod lesson_session;
 mod lesson_setup;
+pub(crate) use lesson_setup::lesson_file_access;
 pub mod lesson_events;
 pub mod lesson_problems;
 pub mod lessons;

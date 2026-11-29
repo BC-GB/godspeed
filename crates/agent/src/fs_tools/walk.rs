@@ -1,13 +1,13 @@
 //! Depth-first walk under a folder for find and grep.
 
-use std::path::{MAIN_SEPARATOR, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use gs_base::clock;
-use gs_base::config::resolve;
+use gs_base::fsx::ConfinedDir;
 use gs_engine::turn::abort::Abort;
 
-use super::fs_shared::{WALK_TIMEOUT_MS, read_dir_items};
-use super::protected::{Protected, real_path};
+use super::fs_shared::{WALK_TIMEOUT_MS, sorted_entries};
+use super::protected::Protected;
 
 /// Folders never entered: dependencies and repository data, and the home folder's caches, app
 /// support and trash. Only walks skip them; naming one as the path is allowed. Protected places
@@ -33,19 +33,17 @@ struct Walk<'a, F> {
 /// Visits every file under `root` (symlinks and other kinds are not followed) with its full
 /// path (this OS's separators) and its path from `root` (`/` separators). `visit` returns true to stop. The walk
 /// stops by itself after `WALK_TIMEOUT_MS` or when the abort fires, keeping what it found.
-pub(crate) fn walk_files(root: &Path, abort: &Abort, guard: &Protected, visit: impl FnMut(&str, &str) -> bool) -> Walked {
-	let mut walk = Walk { abort, guard, real_root: real_path(root), deadline: clock::now_ms() + WALK_TIMEOUT_MS, visit, out: Walked { timed_out: false, aborted: false } };
+pub(crate) fn walk_files(root: &Path, directory: &ConfinedDir, abort: &Abort, guard: &Protected, visit: impl FnMut(&Path, &str) -> bool) -> Walked {
+	let mut walk = Walk { abort, guard, real_root: root.to_path_buf(), deadline: clock::now_ms() + WALK_TIMEOUT_MS, visit, out: Walked { timed_out: false, aborted: false } };
 	if abort.is_aborted() {
 		walk.out.aborted = true;
 		return walk.out;
 	}
-	// Paths below the root are joined the way path.join does, which settles `..` in the root.
-	let base = resolve(root).to_string_lossy().into_owned();
-	walk.dir(root, base.trim_end_matches(MAIN_SEPARATOR), "");
+	walk.dir(directory, Path::new(""), "");
 	walk.out
 }
 
-impl<F: FnMut(&str, &str) -> bool> Walk<'_, F> {
+impl<F: FnMut(&Path, &str) -> bool> Walk<'_, F> {
 	/// True when the walk must stop.
 	fn stop(&mut self) -> bool {
 		if clock::now_ms() > self.deadline {
@@ -59,32 +57,32 @@ impl<F: FnMut(&str, &str) -> bool> Walk<'_, F> {
 		false
 	}
 
-	/// `read_from` is the folder as the OS opens it, `dir` as its files are named.
-	fn dir(&mut self, read_from: &Path, dir: &str, relative: &str) -> bool {
+	fn dir(&mut self, dir: &ConfinedDir, parent: &Path, relative: &str) -> bool {
 		if self.stop() {
 			return true;
 		}
-		// An unreadable folder is skipped.
-		let Ok(items) = read_dir_items(read_from) else { return false };
-		for item in items {
+		let Ok(names) = sorted_entries(dir) else { return false };
+		for name in names {
 			if self.stop() {
 				return true;
 			}
-			let full = format!("{dir}{MAIN_SEPARATOR}{}", item.name);
-			let below = if relative.is_empty() { item.name.clone() } else { format!("{relative}/{}", item.name) };
-			let Some(kind) = item.file_type else { continue };
-			if self.guard.hides(&self.real_root.join(&below)) {
+			let Some(shown) = name.to_str() else { continue };
+			let path = parent.join(&name);
+			let full = self.real_root.join(&path);
+			if self.guard.hides(&full) {
 				continue;
 			}
-			if kind.is_dir() {
-				if EXCLUDED_DIR_NAMES.contains(&item.name.as_str()) {
-					continue;
+			let below = if relative.is_empty() { shown.to_owned() } else { format!("{relative}/{shown}") };
+			match dir.entry_kind(&name) {
+				Ok(Some(true)) if !EXCLUDED_DIR_NAMES.contains(&shown) => {
+					if let Ok(child) = dir.open_dir(Path::new(&name))
+						&& self.dir(&child, &path, &below)
+					{
+						return true;
+					}
 				}
-				if self.dir(Path::new(&full), &full, &below) {
-					return true;
-				}
-			} else if kind.is_file() && (self.visit)(&full, &below) {
-				return true;
+				Ok(Some(false)) if (self.visit)(&full, &below) => return true,
+				_ => {}
 			}
 		}
 		false
@@ -94,7 +92,14 @@ impl<F: FnMut(&str, &str) -> bool> Walk<'_, F> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::fs_tools::protected::real_path;
 	use crate::fs_tools::tests::TempDir;
+
+	fn test_walk(root: &Path, abort: &Abort, guard: &Protected, visit: impl FnMut(&Path, &str) -> bool) -> Walked {
+		let root = real_path(root);
+		let dir = ConfinedDir::open(&root).unwrap();
+		walk_files(&root, &dir, abort, guard, visit)
+	}
 
 	/// Protects what a home folder at `root` would, and `root/data`'s secrets.
 	fn guard(root: &Path) -> Protected {
@@ -103,7 +108,7 @@ mod tests {
 
 	fn collect(root: &Path, abort: &Abort) -> (Vec<String>, Walked) {
 		let mut seen = Vec::new();
-		let out = walk_files(root, abort, &guard(root), |_, rel| {
+		let out = test_walk(root, abort, &guard(root), |_, rel| {
 			seen.push(rel.to_owned());
 			false
 		});
@@ -157,7 +162,7 @@ mod tests {
 		dir.link("home", "alias");
 		let guard = Protected::new(&dir.path().join("home"), &dir.path().join("data"));
 		let mut seen = Vec::new();
-		walk_files(&dir.path().join("alias"), &Abort::new(), &guard, |_, rel| {
+		test_walk(&dir.path().join("alias"), &Abort::new(), &guard, |_, rel| {
 			seen.push(rel.to_owned());
 			false
 		});
@@ -169,11 +174,11 @@ mod tests {
 		let dir = TempDir::new("walk-full");
 		dir.put("a/z.txt", "");
 		let mut seen = Vec::new();
-		walk_files(dir.path(), &Abort::new(), &guard(dir.path()), |full, rel| {
-			seen.push((full.to_owned(), rel.to_owned()));
+		test_walk(dir.path(), &Abort::new(), &guard(dir.path()), |full, rel| {
+			seen.push((full.to_path_buf(), rel.to_owned()));
 			false
 		});
-		assert_eq!(seen, [(dir.path().join("a").join("z.txt").to_string_lossy().into_owned(), "a/z.txt".to_owned())]);
+		assert_eq!(seen, [(dir.path().join("a").join("z.txt"), "a/z.txt".to_owned())]);
 	}
 
 	#[test]
@@ -194,7 +199,7 @@ mod tests {
 		dir.put("a.txt", "");
 		dir.put("b.txt", "");
 		let mut count = 0;
-		walk_files(dir.path(), &Abort::new(), &guard(dir.path()), |_, _| {
+		test_walk(dir.path(), &Abort::new(), &guard(dir.path()), |_, _| {
 			count += 1;
 			true
 		});

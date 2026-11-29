@@ -2,9 +2,11 @@
 //! lesson's prober until its probe is done and its teacher after. Every kind shares the turn
 //! composition; only the setup differs.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gs_agent::extraction::ledgers;
+use gs_agent::fs_tools::access::FileAccess;
 use gs_agent::subagents::headless::get_headless;
 use gs_agent::teacher::teacher_agent::{AgentBuildOptions, LessonSetup, homework_setup, practice_setup, prober_setup, study_setup, teacher_setup};
 use gs_agent::tools::space::SpaceToolContext;
@@ -35,7 +37,7 @@ use super::lesson_problems::lesson_problem_list;
 use super::job_host::run_job;
 use super::problem_pages::problem_pages;
 use crate::App;
-use crate::app::agent_folder::folder_agent;
+use crate::app::agent_folder::{agent_folder, folder_agent};
 use crate::graph::graph::search_graph;
 use crate::app::agent_rules::save_rule_by_agent;
 use crate::app::open_page::agent_open_page;
@@ -165,6 +167,7 @@ pub(super) fn lesson_setup(app: &Arc<App>, record: &Json, effective: &Json, turn
 	};
 	let jobs = JobToolContext { chat_id: chat_id.clone(), job_store: app.stores.jobs.clone(), spawn };
 	let side = LessonSide {
+		files: lesson_file_access(app, Some(&chat_id), lesson_scope),
 		space: lesson_scope.map(|id| space_tools(app, id, pdf_on)),
 		search_graph: graph_tools_enabled(effective).then(|| lesson_graph_search(app, lesson_scope)),
 		save_rule: Some(save_rule(app, lesson_scope)),
@@ -199,6 +202,24 @@ pub(super) fn lesson_setup(app: &Arc<App>, record: &Json, effective: &Json, turn
 			prober_setup(&ProberToolContext { probe, jobs, side: LessonSide { visual: None, ..side } }, opts)
 		}
 	}
+}
+
+/// Files explicitly granted to this lesson, with its working folder as the relative path base.
+pub(crate) fn lesson_file_access(app: &App, chat_id: Option<&str>, space_id: Option<&str>) -> FileAccess {
+	let mut roots = vec![PathBuf::from(agent_folder(app))];
+	if let Some(chat_id) = chat_id {
+		roots.extend(app.stores.chats.attachments_dir(chat_id));
+	}
+	if let Some(space_id) = space_id {
+		roots.extend(app.stores.spaces.files_dir(space_id));
+		if let Some(space) = app.stores.spaces.get_space(space_id)
+			&& let Some(folder) = space["linkedFolder"].as_str()
+			&& let Ok(root) = crate::spaces::file_source::linked_root(&app.paths.home, &app.paths.data, Path::new(folder))
+		{
+			roots.push(root);
+		}
+	}
+	FileAccess::new(roots)
 }
 
 #[cfg(test)]

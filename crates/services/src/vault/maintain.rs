@@ -5,13 +5,11 @@
 use std::path::Path;
 
 use gs_base::{clock, fsx};
-use gs_core::vault::frontmatter::{Doc, scalar_block};
 use gs_core::spaces::today_note::local_day;
-use gs_core::vault::note_keys::OWNER_KEY;
 use gs_core::vault::note_record::NoteState;
 use gs_json::{Json, json};
 
-use super::write::{is_icloud_placeholder, picked_vault, write_vault_note};
+use super::write::{hand_over, is_icloud_placeholder, picked_vault, write_vault_note};
 use super::{notes_changed, rescan, with_reader};
 use crate::App;
 
@@ -96,6 +94,7 @@ fn take_over_kept(app: &App) -> Result<bool, String> {
 	if kept.is_empty() {
 		return Ok(false);
 	}
+	let vault = fsx::ConfinedDir::open(Path::new(&vault)).map_err(|err| err.to_string())?;
 	let mut topics: Vec<(String, String, String)> = Vec::new();
 	for space in app.stores.spaces.list_space_records().iter().filter(|s| !s["closed"].truthy()) {
 		let space_id = space["id"].str_or_empty();
@@ -110,10 +109,7 @@ fn take_over_kept(app: &App) -> Result<bool, String> {
 		if known["notes"][topic.as_str()]["path"].as_str().is_some() {
 			continue;
 		}
-		let file = Path::new(&vault).join(&path);
-		let mut doc = Doc::parse(&fsx::read_text(&file).map_err(|e| e.to_string())?);
-		doc.set_block(OWNER_KEY, &scalar_block(OWNER_KEY, topic));
-		fsx::write_text_atomic(&file, &doc.render()).map_err(|e| e.to_string())?;
+		hand_over(&vault, &path, topic)?;
 		app.stores.vault_notes.update(|rec| {
 			let notes = rec.get_mut("notes").and_then(Json::as_obj_mut).ok_or("vault-notes.json has no notes.")?;
 			notes.insert(topic, json!({ "spaceId": space_id, "path": path, "state": NoteState::Kept.as_str(), "keys": {}, "sections": {}, "kinds": [] }));

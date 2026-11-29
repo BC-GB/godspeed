@@ -5,6 +5,7 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
+use gs_agent::fs_tools::access::FileAccess;
 use gs_agent::fs_tools::protected::Protected;
 use gs_base::config::is_absolute;
 use gs_base::hash::sha256_text;
@@ -213,26 +214,20 @@ pub(crate) fn replace_copied_file(app: &Arc<App>, space_id: &str, file_id: &str,
 }
 
 /// The bytes of the file at an absolute path on this computer.
-fn read_at(app: &App, abs_path: &str) -> SpaceOutcome<Vec<u8>> {
+fn read_at(app: &App, access: &FileAccess, abs_path: &str) -> SpaceOutcome<Vec<u8>> {
 	if !is_absolute(abs_path) {
 		return fail(400, "bad_path", "Give the file's full (absolute) path");
 	}
 	let path = Path::new(abs_path);
-	if let Err(error) = Protected::new(&app.paths.home, &app.paths.data).refuse(abs_path, path) {
-		return fail(403, "protected_file", error);
-	}
-	let Ok(meta) = std::fs::metadata(path) else {
-		return fail(404, "file_not_found", format!("No file at {abs_path}"));
-	};
-	if !meta.is_file() {
-		return fail(400, "not_a_file", format!("{abs_path} is not a file"));
-	}
+	let guard = Protected::new(&app.paths.home, &app.paths.data);
+	let source = access.open_allowed_file(abs_path, &guard).map_err(|error| super::SpaceFailure { status: 403, code: "unapproved_file".to_owned(), error })?;
+	let io_error = |err| super::SpaceFailure::thrown(fsx::node_error_message(&err, "read", path));
+	let meta = source.metadata().map_err(io_error)?;
 	if meta.len() > MAX_PATH_IMPORT_BYTES {
 		return fail(413, "file_too_large", PATH_IMPORT_LIMIT);
 	}
-	let io_error = |err| super::SpaceFailure::thrown(fsx::node_error_message(&err, "open", path));
 	let mut bytes = Vec::new();
-	std::fs::File::open(path).map_err(io_error)?.take(MAX_PATH_IMPORT_BYTES + 1).read_to_end(&mut bytes).map_err(io_error)?;
+	source.take(MAX_PATH_IMPORT_BYTES + 1).read_to_end(&mut bytes).map_err(io_error)?;
 	if bytes.len() as u64 > MAX_PATH_IMPORT_BYTES {
 		return fail(413, "file_too_large", PATH_IMPORT_LIMIT);
 	}
@@ -241,17 +236,17 @@ fn read_at(app: &App, abs_path: &str) -> SpaceOutcome<Vec<u8>> {
 
 /// Copies a file from an absolute path on this computer (add_space_file), as the agent's kind. A
 /// PDF the learner attached in a chat keeps the name they gave it.
-pub(crate) fn add_file_from_path(app: &Arc<App>, space_id: &str, abs_path: &str, kind: FileKind) -> SpaceOutcome<Json> {
+pub(crate) fn add_file_from_path(app: &Arc<App>, access: &FileAccess, space_id: &str, abs_path: &str, kind: FileKind) -> SpaceOutcome<Json> {
 	let name = attached_pdf_name(app, abs_path).unwrap_or_else(|| node_basename(abs_path));
-	add_file(app, space_id, &name, &read_at(app, abs_path)?, Some(kind), false)
+	add_file(app, space_id, &name, &read_at(app, access, abs_path)?, Some(kind), false)
 }
 
 /// Copies in a file the agent built in the godspeed folder's made/ (a practice test, its .tex).
 /// It is the agent's own, as one it writes from text: adding it again by that name replaces it
 /// and keeps its id. `made_from` is where its source stays, from the godspeed folder, so a later
 /// session finds it to change and build again.
-pub(crate) fn add_made_file(app: &Arc<App>, space_id: &str, abs_path: &str, made_from: &str, kind: FileKind) -> Result<(Json, bool), String> {
-	let bytes = read_at(app, abs_path).map_err(|failure| failure.error)?;
+pub(crate) fn add_made_file(app: &Arc<App>, access: &FileAccess, space_id: &str, abs_path: &str, made_from: &str, kind: FileKind) -> Result<(Json, bool), String> {
+	let bytes = read_at(app, access, abs_path).map_err(|failure| failure.error)?;
 	let (file, replaced) = write_agent_file(app, space_id, &node_basename(abs_path), &bytes, kind)?;
 	let kept = patch_file(app, space_id, file["id"].str_or_empty(), &[("madeFrom", Some(made_from.into()))]);
 	Ok((kept.unwrap_or(file), replaced))

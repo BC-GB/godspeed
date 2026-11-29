@@ -46,10 +46,11 @@ export const MAX_LINKED_FILES = 500;
  *  "missing" = not found (moved, renamed, drive unplugged);
  *  "not-responding" = there, but reading it timed out (Google Drive paused
  *  or offline), so nothing is taken as deleted;
+ *  "reselect" = the saved folder needs to be selected again before reading;
  *  "empty" = there but showing no files (a synced folder starting up),
  *  so nothing is taken as deleted;
  *  "too-many-files" = only the first MAX_LINKED_FILES were added. */
-export type FolderProblem = "missing" | "not-responding" | "empty" | "too-many-files";
+export type FolderProblem = "missing" | "not-responding" | "reselect" | "empty" | "too-many-files";
 
 /** A space's linked folder as its last scan saw it. */
 export interface FolderStatus {

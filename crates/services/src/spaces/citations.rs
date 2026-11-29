@@ -15,9 +15,9 @@ use gs_json::{Json, json};
 use gs_search::chunks::{range_point, unix_lines};
 use gs_search::index::PassageRef;
 
-use super::space_card::space_file_path;
+use super::file_source::{FileSource, open_space_file};
 use crate::App;
-use crate::app::reading_pages::{CACHE_LIMIT, PieceQuery, ReadingError, TEXT_MAX_BYTES, is_pdf, parse_page, render_pdf_page, render_pdf_piece};
+use crate::app::reading_pages::{CACHE_LIMIT, PieceQuery, ReadingError, TEXT_MAX_BYTES, is_pdf, parse_page, pdf_path_version, render_pdf_page, render_pdf_piece};
 
 /// Whose file this is: the space record that holds it and the file itself.
 fn find_file<'a>(records: &'a [Json], file_id: &str) -> Option<(&'a Json, &'a Json)> {
@@ -92,8 +92,15 @@ pub(crate) fn check_cites(app: &App, text: &str) -> CheckedMarks {
 pub async fn cited_passage(app: &App, file_id: &str, range: &str, quote: Option<&str>) -> Result<Json, ReadingError> {
 	let records = app.stores.spaces.list_space_records();
 	let (record, file) = find_file(&records, file_id).ok_or(ReadingError::Refused(404, "No space has that file"))?;
-	let on_disk = space_file_path(app, record, file).filter(|p| Path::new(p).exists());
-	let page = if is_pdf(Path::new(name_of(file))) && on_disk.is_some() { range_point(range) } else { None };
+	let is_pdf = is_pdf(Path::new(name_of(file)));
+	let on_disk = if quote.is_some() && (is_pdf || reads_as_lines(name_of(file))) {
+		FileSource::open(app, record, file).await.ok()
+	} else {
+		None
+	};
+	let has_file = on_disk.is_some()
+		|| (is_pdf && quote.is_none() && open_space_file(app, record, file).is_ok_and(|file| file.metadata().is_ok_and(|meta| meta.is_file() && meta.len() <= gs_pdf::MAX_PDF_BYTES)));
+	let page = if is_pdf && has_file { range_point(range) } else { None };
 	let at = PassageRef::Place { file_id: file_id.to_owned(), range: range.to_owned() };
 	let passages = app.search.passages_at(record["id"].str_or_empty(), &at);
 	let text = passage_text(&passages);
@@ -102,9 +109,9 @@ pub async fn cited_passage(app: &App, file_id: &str, range: &str, quote: Option<
 	}
 	let marks = match (quote, on_disk) {
 		(None, _) => None,
-		(Some(quote), Some(on_disk)) if page.is_some() => page_marks(app, Path::new(&on_disk), page.unwrap_or_default() as u32, quote).await,
+		(Some(quote), Some(on_disk)) if page.is_some() => page_marks(app, &on_disk, file_id, page.unwrap_or_default() as u32, quote).await,
 		(Some(quote), on_disk) if reads_as_lines(name_of(file)) => match on_disk {
-			Some(on_disk) => line_marks(Path::new(&on_disk), &passages, quote).await,
+			Some(on_disk) => line_marks(on_disk.path(), &passages, quote).await,
 			None => None,
 		},
 		(Some(quote), _) => find_once(&text, quote).ok().map(|(start, end)| json!({ "kind": "passage", "start": start, "end": end })),
@@ -139,14 +146,14 @@ fn reads_as_lines(name: &str) -> bool {
 
 /// `{ kind: "page", boxes }` on PDF page `page`, cached by file version. A failed read is not
 /// cached, so the next ask tries again.
-async fn page_marks(app: &App, on_disk: &Path, page: u32, quote: &str) -> Option<Json> {
-	let meta = tokio::fs::metadata(on_disk).await.ok()?;
-	let key = format!("{}:{}:{page}:{quote}", on_disk.display(), fsx::modified_ms(&meta));
+async fn page_marks(app: &App, source: &FileSource, file_id: &str, page: u32, quote: &str) -> Option<Json> {
+	let version = cited_pdf_version(source, file_id).await?;
+	let key = format!("{version}:{page}:{quote}");
 	if let Some((_, marks)) = app.misc.quote_boxes.lock().iter().find(|(cached, _)| *cached == key) {
 		return Some(marks.clone()).filter(|m| !m.is_null());
 	}
 	let owned = quote.to_owned();
-	let boxes = app.pdf.quote_boxes(on_disk, page, move |text| find_once(text, &owned).ok()).await.ok()?;
+	let boxes = app.pdf.quote_boxes(source.path(), page, move |text| find_once(text, &owned).ok()).await.ok()?;
 	let fraction = |v: f64| Json::from((v * 1e5).round() / 1e5);
 	let marks = if boxes.is_empty() {
 		Json::Null
@@ -159,6 +166,16 @@ async fn page_marks(app: &App, on_disk: &Path, page: u32, quote: &str) -> Option
 		cache.pop_front();
 	}
 	Some(marks).filter(|m| !m.is_null())
+}
+
+async fn cited_pdf_version(source: &FileSource, file_id: &str) -> Option<String> {
+	match source {
+		FileSource::Linked(snapshot) => Some(format!("linked:{file_id}:{}", snapshot.digest)),
+		FileSource::Copied(path) => {
+			let meta = tokio::fs::metadata(path).await.ok()?;
+			Some(pdf_path_version(path, fsx::modified_ms(&meta)))
+		}
+	}
 }
 
 /// Lines shown around a quote in a text or code file.
@@ -246,13 +263,16 @@ pub async fn cited_page(app: &App, file_id: &str, page: &str, piece: PieceQuery<
 	let Some(page) = parse_page(page) else { return Err(ReadingError::Refused(400, "page must be a whole number from 1")) };
 	let view = piece.view()?;
 	let records = app.stores.spaces.list_space_records();
-	let on_disk = find_file(&records, file_id).filter(|(_, file)| is_pdf(Path::new(name_of(file)))).and_then(|(record, file)| space_file_path(app, record, file));
-	let Some(on_disk) = on_disk else { return Err(ReadingError::Refused(404, "No PDF for that file")) };
-	let meta = tokio::fs::metadata(&on_disk).await.ok().filter(std::fs::Metadata::is_file).ok_or(ReadingError::Refused(404, "No PDF for that file"))?;
-	let (path, modified) = (Path::new(&on_disk), fsx::modified_ms(&meta));
+	let missing = ReadingError::Refused(404, "No PDF for that file");
+	let (record, file) = find_file(&records, file_id).filter(|(_, file)| is_pdf(Path::new(name_of(file)))).ok_or(ReadingError::Refused(404, "No PDF for that file"))?;
+	let on_disk = FileSource::open(app, record, file).await.map_err(|error| {
+		if error.message == gs_files::SOURCE_FILE_LIMIT { ReadingError::Refused(413, "PDF too large") } else { missing }
+	})?;
+	let path = on_disk.path();
+	let version = cited_pdf_version(&on_disk, file_id).await.ok_or(ReadingError::Refused(404, "No PDF for that file"))?;
 	match view {
-		Some(view) => render_pdf_piece(app, path, modified, page, &view).await,
-		None => render_pdf_page(app, path, modified, page).await,
+		Some(view) => render_pdf_piece(app, path, &version, page, &view).await,
+		None => render_pdf_page(app, path, &version, page).await,
 	}
 }
 

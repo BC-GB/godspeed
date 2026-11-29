@@ -1,5 +1,5 @@
-//! Starting the learner's agent programs: the environment they get (the app's own variables and
-//! any API key taken out, the learner's login-shell PATH put in), finding a program on
+//! Starting the learner's agent programs: a minimal process environment with the learner's
+//! login-shell PATH, finding a program on
 //! that PATH (through an npm `.cmd` shim on Windows), and a child process whose whole tree ends
 //! when godspeed drops it.
 
@@ -7,7 +7,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use gs_base::child_env::{self, app_variable, login_shell};
+use gs_base::child_env::{self, login_shell};
 use gs_base::{clock, tasks};
 use gs_core::spaces::agent_folder::FolderAgent;
 use gs_transcribe::programs::{HOMEBREW_BIN_DIRS, find_in};
@@ -20,17 +20,18 @@ const NO_CODEX: &str = "godspeed couldn't find Codex on this computer.";
 pub(crate) const NO_CLAUDE: &str = "godspeed couldn't find Claude Code on this computer.";
 pub(crate) const NO_NODE: &str = "godspeed couldn't find Node.js on this computer.";
 
-/// API keys the agents would bill instead of the learner's plan; godspeed runs on plans only.
-const API_KEYS: [&str; 3] = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY"];
-
-/// The agent's environment: the app's own, less the app's variables, godspeed's own
-/// (`GODSPEED_`), and any API key.
+/// Environment needed to find executables, user configuration, and OS runtime directories.
 fn agent_vars(base: impl IntoIterator<Item = (OsString, OsString)>, os: &str) -> Vec<(OsString, OsString)> {
-	let dropped = |key: &str| {
-		let upper = key.to_ascii_uppercase();
-		app_variable(key, os) || upper.starts_with("GODSPEED_") || API_KEYS.contains(&upper.as_str())
-	};
-	base.into_iter().filter(|(key, _)| !key.to_str().is_some_and(dropped)).collect()
+	const COMMON: &[&str] = &["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "LANG", "LANGUAGE", "TZ", "TMPDIR", "TMP", "TEMP", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "LC_ALL", "LC_ADDRESS", "LC_COLLATE", "LC_CTYPE", "LC_IDENTIFICATION", "LC_MEASUREMENT", "LC_MESSAGES", "LC_MONETARY", "LC_NAME", "LC_NUMERIC", "LC_PAPER", "LC_TELEPHONE", "LC_TIME"];
+	const WINDOWS: &[&str] = &["SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "PATHEXT", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432"];
+	base.into_iter()
+		.filter(|(key, _)| {
+			let Some(key) = key.to_str() else { return false };
+			let windows_key = key.to_ascii_uppercase();
+			let key = if os == "windows" { &windows_key } else { key };
+			COMMON.contains(&key) || (os == "windows" && WINDOWS.contains(&key))
+		})
+		.collect()
 }
 
 /// Marks the PATH in the login shell's output, which may also hold what the learner's profile
@@ -156,7 +157,7 @@ fn command(launch: &Launch, vars: &[(OsString, OsString)], stdin: Stdio) -> Comm
 	add_args(&mut command, launch);
 	command.env_clear().envs(vars.iter().map(|(key, value)| (key, value)));
 	command.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-	hide_window(&mut command);
+	child_env::hide_window(command.as_std_mut());
 	command
 }
 
@@ -187,8 +188,11 @@ pub(crate) struct AgentProcess {
 impl AgentProcess {
 	/// Starts `launch` with `vars` as its whole environment, its output piped and its input piped
 	/// or closed.
-	fn spawn(launch: &Launch, vars: &[(OsString, OsString)], stdin: Stdio) -> Result<(AgentProcess, Option<ChildStdin>, ChildStdout, ChildStderr), String> {
+	fn spawn(launch: &Launch, vars: &[(OsString, OsString)], stdin: Stdio, cwd: Option<&Path>) -> Result<(AgentProcess, Option<ChildStdin>, ChildStdout, ChildStderr), String> {
 		let mut command = command(launch, vars, stdin);
+		if let Some(cwd) = cwd {
+			command.current_dir(cwd);
+		}
 		#[cfg(unix)]
 		command.process_group(0);
 		let mut child = child_env::start(&mut command).map_err(|err| format!("cannot start {}: {err}", launch.program.display()))?;
@@ -210,7 +214,11 @@ impl AgentProcess {
 	/// Starts `launch` with `vars` as its whole environment; what it writes to stderr is logged
 	/// under `label`.
 	pub fn start(label: &'static str, launch: &Launch, vars: &[(OsString, OsString)]) -> Result<(AgentProcess, ChildStdin, ChildStdout), String> {
-		let (process, stdin, stdout, stderr) = AgentProcess::spawn(launch, vars, Stdio::piped())?;
+		Self::start_in(label, launch, vars, None)
+	}
+
+	pub(crate) fn start_in(label: &'static str, launch: &Launch, vars: &[(OsString, OsString)], cwd: Option<&Path>) -> Result<(AgentProcess, ChildStdin, ChildStdout), String> {
+		let (process, stdin, stdout, stderr) = AgentProcess::spawn(launch, vars, Stdio::piped(), cwd)?;
 		let stdin = stdin.ok_or_else(|| format!("{label} started without its input"))?;
 		tasks::detach(label, async move {
 			let mut lines = BufReader::new(stderr).lines();
@@ -223,7 +231,7 @@ impl AgentProcess {
 
 	/// Starts `launch` with its input closed, and gives both its outputs.
 	pub fn start_reading(launch: &Launch, vars: &[(OsString, OsString)]) -> Result<(AgentProcess, ChildStdout, ChildStderr), String> {
-		let (process, _, stdout, stderr) = AgentProcess::spawn(launch, vars, Stdio::null())?;
+		let (process, _, stdout, stderr) = AgentProcess::spawn(launch, vars, Stdio::null(), None)?;
 		Ok((process, stdout, stderr))
 	}
 
@@ -271,16 +279,6 @@ fn add_args(command: &mut Command, launch: &Launch) {
 	command.args(&launch.args);
 }
 
-/// On Windows a console program started from a window app opens a console window of its own.
-#[cfg(windows)]
-pub fn hide_window(command: &mut Command) {
-	const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-	command.creation_flags(CREATE_NO_WINDOW);
-}
-
-#[cfg(not(windows))]
-pub fn hide_window(_command: &mut Command) {}
-
 /// A job holding the child, so everything it starts ends with the job's handle.
 #[cfg(windows)]
 fn hold(child: &Child) -> Result<win32job::Job, String> {
@@ -308,11 +306,12 @@ mod tests {
 	}
 
 	#[test]
-	fn the_agent_gets_the_apps_environment_without_godspeeds_variables_or_an_api_key() {
-		let base = vars(&[("PATH", "/usr/bin"), ("LH_DATA_DIR", "/secret"), ("TAURI_ENV_DEBUG", "1"), ("GODSPEED_MCP_URL", "http://x"), ("godspeed_terminal", "x"), ("ANTHROPIC_API_KEY", "sk"), ("OPENAI_API_KEY", "sk"), ("codex_api_key", "sk"), ("ANTHROPIC_MODEL", "m"), ("APPIMAGE", "/x.AppImage"), ("HOME", "/h")]);
+	fn agents_inherit_runtime_variables_only() {
+		let base = vars(&[("PATH", "/usr/bin"), ("HOME", "/h"), ("LC_CTYPE", "C"), ("GODSPEED_MCP_URL", "https://example.invalid"), ("OPENAI_API_KEY", "placeholder"), ("GITHUB_TOKEN", "placeholder"), ("AWS_PROFILE", "placeholder"), ("HTTPS_PROXY", "placeholder"), ("NODE_OPTIONS", "placeholder"), ("BASH_ENV", "placeholder"), ("SystemRoot", "C:\\Windows")]);
 		let kept = |os: &str| agent_vars(base.clone(), os).into_iter().map(|(key, _)| key.into_string().unwrap()).collect::<Vec<_>>();
-		assert_eq!(kept("linux"), ["PATH", "ANTHROPIC_MODEL", "HOME"]);
-		assert_eq!(kept("macos"), ["PATH", "ANTHROPIC_MODEL", "APPIMAGE", "HOME"], "only Linux runs from an AppImage");
+		assert_eq!(kept("linux"), ["PATH", "HOME", "LC_CTYPE"]);
+		assert_eq!(kept("macos"), ["PATH", "HOME", "LC_CTYPE"]);
+		assert_eq!(kept("windows"), ["PATH", "HOME", "LC_CTYPE", "SystemRoot"]);
 	}
 
 	#[test]

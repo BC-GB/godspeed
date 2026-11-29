@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use gs_base::posix;
 use gs_base::re::Re;
@@ -13,14 +13,13 @@ use gs_base::text::{from_utf8_lossy, trim, trim_end};
 
 use crate::entities::decode_entities;
 use crate::ioerr::read_file;
-use crate::zipfile::Zip;
+use crate::zipfile::{ZIP_LIMIT, Zip};
+use crate::{EXTRACTED_TEXT_LIMIT, MAX_DOCUMENT_ENTRIES, MAX_EXTRACTED_TEXT_BYTES};
 
 const NOT_EPUB: &str = "This file can't be opened as an EPUB book. Save it again as .epub or PDF.";
 const COPY_PROTECTED: &str = "This book is copy-protected (DRM), so its text can't be read. Add a copy without DRM, or a PDF.";
 const NO_TEXT: &str = "This book has no text to read, only pictures. Add a PDF or a text copy.";
-/// The most the sections of one book may unpack to all together: the zip reader caps each part,
-/// but a spine can list the same big part again and again.
-const MAX_BOOK_BYTES: usize = 128 * 1024 * 1024;
+const MAX_PART_TEXT_BYTES: usize = 4 * 1024 * 1024;
 /// Font obfuscation (IDPF's and Adobe's) scrambles only the fonts; the text stays readable.
 const FONT_OBFUSCATION: [&str; 2] = ["http://www.idpf.org/2008/embedding", "http://ns.adobe.com/pdf/enc#RC"];
 /// Elements that hold no reading text.
@@ -90,13 +89,18 @@ fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> String {
 }
 
 /// A part's text: UTF-8, or UTF-16 when it starts with that byte order mark.
-fn read_text(zip: &Zip, name: &str) -> Result<Option<String>, String> {
-	Ok(zip.read(name)?.map(|bytes| match bytes.as_slice() {
+fn read_text(zip: &Zip, name: &str, limit: usize) -> Result<Option<String>, String> {
+	let limit = limit.min(MAX_PART_TEXT_BYTES);
+	let text = zip.read_limited(name, limit)?.map(|bytes| match bytes.as_slice() {
 		[0xff, 0xfe, rest @ ..] => utf16(rest, u16::from_le_bytes),
 		[0xfe, 0xff, rest @ ..] => utf16(rest, u16::from_be_bytes),
 		[0xef, 0xbb, 0xbf, rest @ ..] => from_utf8_lossy(rest),
 		_ => from_utf8_lossy(&bytes),
-	}))
+	});
+	if text.as_ref().is_some_and(|text| text.len() > limit) {
+		return Err(EXTRACTED_TEXT_LIMIT.to_owned());
+	}
+	Ok(text)
 }
 
 /// `%XX` escapes decoded (hrefs in the package are URLs).
@@ -130,29 +134,36 @@ fn in_archive(folder: &str, href: &str) -> Option<String> {
 
 /// True when `META-INF/encryption.xml` locks more than fonts.
 fn is_copy_protected(zip: &Zip) -> Result<bool, String> {
-	let Some(xml) = read_text(zip, "META-INF/encryption.xml")? else { return Ok(false) };
-	Ok(ENCRYPTION_METHOD.captures_iter(&xml).iter().any(|m| attr(&m.as_string(), "Algorithm").is_none_or(|algorithm| !FONT_OBFUSCATION.contains(&algorithm.as_str()))))
+	let Some(xml) = read_text(zip, "META-INF/encryption.xml", MAX_PART_TEXT_BYTES)? else { return Ok(false) };
+	let methods = ENCRYPTION_METHOD.captures_up_to(&xml, MAX_DOCUMENT_ENTRIES + 1);
+	if methods.len() > MAX_DOCUMENT_ENTRIES {
+		return Err(ZIP_LIMIT.to_owned());
+	}
+	Ok(methods.iter().any(|m| attr(&m.as_string(), "Algorithm").is_none_or(|algorithm| !FONT_OBFUSCATION.contains(&algorithm.as_str()))))
 }
 
 /// The section parts in spine order, as names inside the archive.
-fn spine_parts(zip: &Zip) -> Result<Vec<String>, String> {
-	let container = read_text(zip, "META-INF/container.xml")?.ok_or(NOT_EPUB)?;
+fn spine_parts(zip: &Zip) -> Result<Vec<Arc<str>>, String> {
+	let container = read_text(zip, "META-INF/container.xml", MAX_PART_TEXT_BYTES)?.ok_or(NOT_EPUB)?;
 	let package = ROOTFILE.captures(&container).and_then(|m| attr(&m.as_string(), "full-path")).and_then(|path| in_archive("", &path)).ok_or(NOT_EPUB)?;
-	let opf = read_text(zip, &package)?.ok_or(NOT_EPUB)?;
+	let opf = read_text(zip, &package, MAX_PART_TEXT_BYTES)?.ok_or(NOT_EPUB)?;
 	let folder = posix::dirname(&package);
-	let pages: HashMap<String, String> = ITEM
-		.captures_iter(&opf)
+	let items = ITEM.captures_up_to(&opf, MAX_DOCUMENT_ENTRIES + 1);
+	let references = ITEMREF.captures_up_to(&opf, MAX_DOCUMENT_ENTRIES + 1);
+	if items.len() > MAX_DOCUMENT_ENTRIES || references.len() > MAX_DOCUMENT_ENTRIES {
+		return Err(ZIP_LIMIT.to_owned());
+	}
+	let pages: HashMap<String, Arc<str>> = items
 		.iter()
 		.filter_map(|m| {
 			let tag = m.as_string();
 			if !matches!(attr(&tag, "media-type")?.as_str(), "application/xhtml+xml" | "text/html") {
 				return None;
 			}
-			Some((attr(&tag, "id")?, in_archive(&folder, &attr(&tag, "href")?)?))
+			Some((attr(&tag, "id")?, Arc::from(in_archive(&folder, &attr(&tag, "href")?)?)))
 		})
 		.collect();
-	let parts: Vec<String> = ITEMREF
-		.captures_iter(&opf)
+	let parts: Vec<Arc<str>> = references
 		.iter()
 		.filter_map(|m| {
 			pages.get(&attr(&m.as_string(), "idref")?).cloned()
@@ -301,28 +312,35 @@ fn section_text(xhtml: &str) -> String {
 }
 
 fn book_text(buf: Vec<u8>) -> Result<String, String> {
-	let zip = Zip::open(buf, NOT_EPUB)?;
+	let zip = Zip::open_limited(buf, NOT_EPUB, MAX_DOCUMENT_ENTRIES)?;
 	if is_copy_protected(&zip)? {
 		return Err(COPY_PROTECTED.to_owned());
 	}
-	let mut unpacked = 0;
-	let mut sections = Vec::new();
+	let mut remaining = MAX_EXTRACTED_TEXT_BYTES;
+	let mut sections = 0;
+	let mut book = String::new();
 	for part in spine_parts(&zip)? {
-		let Some(xhtml) = read_text(&zip, &part)? else { continue };
-		unpacked += xhtml.len();
-		if unpacked > MAX_BOOK_BYTES {
-			return Err(NOT_EPUB.to_owned());
-		}
+		let Some(xhtml) = read_text(&zip, &part, remaining)? else { continue };
+		remaining -= xhtml.len();
 		// A cover picture or an empty page is not a section.
 		let text = section_text(&xhtml);
-		if !text.is_empty() {
-			sections.push(format!("--- Section {} ---\n{text}", sections.len() + 1));
+		if text.is_empty() {
+			continue;
 		}
+		sections += 1;
+		let heading = format!("--- Section {sections} ---\n");
+		let gap = if book.is_empty() { "" } else { "\n\n" };
+		if book.len() + gap.len() + heading.len() + text.len() > MAX_EXTRACTED_TEXT_BYTES {
+			return Err(EXTRACTED_TEXT_LIMIT.to_owned());
+		}
+		book.push_str(gap);
+		book.push_str(&heading);
+		book.push_str(&text);
 	}
-	if sections.is_empty() {
+	if book.is_empty() {
 		return Err(NO_TEXT.to_owned());
 	}
-	Ok(sections.join("\n\n"))
+	Ok(book)
 }
 
 /// An .epub file's text. The error is a plain message for files that aren't really EPUB books,

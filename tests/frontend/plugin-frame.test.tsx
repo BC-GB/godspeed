@@ -43,11 +43,11 @@ function harness(manifest: PluginManifest = PROBE, overrides: Partial<HostCalls>
 			asked.push(["readSpace", id]);
 			return ok({ facts: [], lessons: [] });
 		},
-		openLink: () => true,
+		openLink: async () => true,
 		...overrides,
 	};
 	const bridge = createBridge({
-		manifest,
+		manifest: () => manifest,
 		values: { loud: true },
 		frame: () => frame,
 		post: (message) => posted.push(message as Record<string, unknown>),
@@ -131,7 +131,7 @@ describe("the MCP Apps handshake", () => {
 		const h = harness();
 		const init = await h.start();
 		assert.equal(init?.result?.protocolVersion, "2026-01-26");
-		assert.deepEqual(init?.result?.hostCapabilities, { openLinks: {}, serverTools: {} });
+		assert.deepEqual(init?.result?.hostCapabilities, { serverTools: {} });
 		const context = init?.result?.hostContext as Record<string, unknown>;
 		assert.equal(context.theme, "light");
 		assert.deepEqual(context.styles, { variables: { "--color-text-primary": "#24231f" }, css: { fonts: "@font-face { font-family: Literata; }" } });
@@ -330,22 +330,32 @@ describe("host tools", () => {
 });
 
 describe("ui/open-link", () => {
-	it("opens web links only, and only when the host lets it", async () => {
-		const opened: string[] = [];
-		const h = harness(PROBE, {
-			openLink: (url) => {
-				opened.push(url);
-				return true;
-			},
-		});
-		await h.start();
-		assert.deepEqual((await h.request("ui/open-link", { url: "https://api.memegen.link/" }))?.result, {});
-		for (const url of ["javascript:alert(1)", "file:///etc/passwd", "http://", 5]) {
+	const online = { ...PROBE, network: ["example.com"] };
+	const resource = "https://example.com/resources";
+
+	it("asks the host to open only HTTPS links on declared hosts", async () => {
+		const openLink = mock.fn(async (_url: string) => true);
+		const h = harness(online, { openLink });
+		const init = await h.start();
+		assert.deepEqual(init?.result?.hostCapabilities, { openLinks: {}, serverTools: {} });
+		assert.deepEqual((await h.request("ui/open-link", { url: "https://EXAMPLE.COM/resources" }))?.result, {});
+		for (const url of ["https://example.org/resources", "https://docs.example.com/", "https://example.com:8443/", "http://example.com/", "https://", 5]) {
 			assert.equal((await h.request("ui/open-link", { url }))?.error?.code, -32602, String(url));
 		}
-		assert.deepEqual(opened, ["https://api.memegen.link/"]);
-		const refused = harness(PROBE, { openLink: () => false });
-		await refused.start();
-		assert.equal((await refused.request("ui/open-link", { url: "https://example.com/" }))?.error?.code, -32000);
+		assert.deepEqual(openLink.mock.calls.map((call) => call.arguments), [[resource]]);
+		const offline = harness(PROBE, { openLink });
+		await offline.start();
+		assert.equal((await offline.request("ui/open-link", { url: resource }))?.error?.code, -32602);
+		assert.equal(openLink.mock.callCount(), 1);
+	});
+
+	it("waits for the learner to decide whether to open the link", async () => {
+		let decide: (approved: boolean) => void = () => {};
+		const h = harness(online, { openLink: () => new Promise((resolve) => (decide = resolve)) });
+		await h.start();
+		assert.equal(await h.request("ui/open-link", { url: resource }), undefined);
+		decide(false);
+		await h.settle();
+		assert.deepEqual(h.posted.at(-1)?.error, { code: -32000, message: "Opening the link was not approved." });
 	});
 });

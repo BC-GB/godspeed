@@ -72,13 +72,13 @@ To add a row:
 | Study guide for an interview | Deadline | none: the key shows only for an interview with nothing to plan from, and no layout screen draws it | | teacher | |
 | What it's like file | Deadline | none: drawn only after the teacher linked the file | | teacher | |
 | Mock exams | Deadline, a mock | `deadline-mock-take` | | learner | `space/mock/:spaceId/:mockId` |
-| Make a cheat sheet | Cheat sheet | `cheat-sheet-empty` | Cheat sheet, not made | teacher | |
+| Draft a cheat sheet in chat | Cheat sheet | `cheat-sheet-empty` | Cheat sheet, not made | teacher | |
 | Open a cheat sheet | Deadline, a lesson | `deadline-cheat-sheet` | | learner | `space/deadline/:id/cheat-sheet` |
 | Cheat sheet beside a lesson | Lesson | `lesson-cheat-sheet` | Lesson with a quiz and the cheat sheet docked | learner | |
 | Write to the teacher in a lesson, in the writing row at the window's foot: a question, or while it writes, what to focus on, with Stop at the row's end | Lesson | `composer` | | learner | |
 | The desk: while the teacher works on a reply, in the lesson text with no box, one sentence on what it does, its steps (its own web searches and file reads too) and the page of the file it reads as a sheet of paper, with no paper of its own while the open problem's sheet is on the page; its steps stay until the reply is finished, and in a wide window the page lies under the words at the left while the steps rest on the writing row at the right | Lesson | `agent-at-work` | Lesson whose first reply the teacher works on | learner | |
 | The teacher's reply, written into the lesson as it comes | Lesson | `composer` | | learner | |
-| Allow or Deny what the teacher wants to run (a command, a file change, a web page), on a card on the desk, or under a cheat sheet's working line while the teacher works on it | Lesson; Cheat sheet | `agent-at-work` | Lesson whose first reply the teacher works on | teacher | |
+| Allow or Deny what the teacher wants to run (a command, a file change, a web page), on a card on the desk | Lesson | `agent-at-work` | Lesson whose first reply the teacher works on | teacher | |
 | Stuck keys, over the writing row while a question or problem waits | Lesson | `help-hint` | | learner | |
 | As printed: a problem shown as its PDF page turns into the page's own white paper, at the end of the step line | Lesson | `piece-printed` | Homework lesson with a problem's page as printed | learner | |
 | Whole problem: a long problem pinned over the lesson text in a room under 1000 points wide folds, and one key on its plate opens it and folds it again | Lesson | `turn-whole` | Lesson with a long problem folded over the text | learner | |

@@ -1,6 +1,7 @@
 //! The learner-filesystem tools (read, ls, find, grep), the researcher's web and PDF tools, and
 //! what they share.
 
+pub mod access;
 pub mod find;
 pub mod fs_shared;
 mod glob;

@@ -31,7 +31,7 @@ Study SHALL start signed out with provider access disabled. Its services SHALL r
 
 ### Requirement: Enforce permissions independently of content
 
-The release SHALL review the data accessible to each role and the destination, purpose and data categories of each outbound flow. Application permissions SHALL govern file access, tool calls and outbound requests when course files, generated text or external content contain instructions.
+The release SHALL review the data accessible to each role and the destination, purpose and data categories of each outbound flow. Application permissions SHALL govern file access, tool calls and outbound requests when course files, generated text or external content contain instructions. Lesson file tools SHALL open only files within the approved working folder, its attachments and the lesson's space. The isolated tutor SHALL obtain course data through those application tools.
 
 #### Scenario: Course material includes a request to send data
 

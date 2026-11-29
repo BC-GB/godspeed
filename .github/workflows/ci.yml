@@ -69,6 +69,7 @@ jobs:
       # The search tests run the model, and on Linux load ONNX Runtime from .stage/.
       - run: node scripts/fetch-model.mjs
       - run: node scripts/fetch-onnxruntime.mjs
+      - run: node scripts/fetch-pdfium.mjs
       # Typecheck, tests, lint, knip, then cargo test, clippy and cargo machete.
       - run: npm run check
       - name: Skill tests (Python)

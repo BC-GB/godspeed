@@ -48,24 +48,12 @@
 		"output": "Source: http://127.0.0.1:PORT/bad-utf8 (HTTP 200)\n\nhi�!�"
 	},
 	{
-		"name": "/loading",
-		"output": "web_fetch failed for http://127.0.0.1:PORT/loading: Could not extract readable content (the page may be JavaScript-rendered)"
-	},
-	{
 		"name": "/too-short",
 		"output": "web_fetch failed for http://127.0.0.1:PORT/too-short: Could not extract readable content (the page may be JavaScript-rendered)"
 	},
 	{
 		"name": "/spa",
-		"output": "# Rendered later\n\nThis text was produced by the reader service after running the page scripts, and it is long enough to count as useful content because it passes the two hundred character minimum that the extractor demands before it will trust a fallback page."
-	},
-	{
-		"name": "/no-jina",
-		"output": "web_fetch failed for http://127.0.0.1:PORT/no-jina: Could not extract readable content (the page may be JavaScript-rendered)"
-	},
-	{
-		"name": "/nomarker",
-		"output": "web_fetch failed for http://127.0.0.1:PORT/nomarker: Could not extract readable content (the page may be JavaScript-rendered)"
+		"output": "web_fetch failed for http://127.0.0.1:PORT/spa: Could not extract readable content (the page may be JavaScript-rendered)"
 	},
 	{
 		"name": "/missing",

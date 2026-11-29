@@ -344,6 +344,7 @@ impl World {
 			open_page: None,
 			write_vault_note: None,
 			visual: drawing_side().visual,
+			files: Default::default(),
 		}
 	}
 

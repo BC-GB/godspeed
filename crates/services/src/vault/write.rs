@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::io;
 use std::path::Path;
 
-use gs_base::{clock, fsx};
+use gs_base::{clock, fsx::{self, ConfinedDir}};
 use gs_core::spaces::space_shortcuts::{safe_entry_name, unique_name};
 use gs_core::spaces::today_note::{day_label, local_day};
 use gs_core::vault::base_file::base_text;
@@ -17,6 +17,7 @@ use gs_core::vault::note_keys::{OWNER_KEY, confidence_word};
 use gs_core::vault::note_record::{NoteState, written_fields, written_of};
 use gs_core::vault::note_tool::{LINKS_MAX, MISTAKE_KIND_MAX, MISTAKE_TEXT_MAX, RECALL_MAX, TEXT_MAX, TITLE_MAX};
 use gs_core::vault::sections::{Kind, Sections};
+use gs_files::text::read_opened_text;
 use gs_json::{Json, json};
 
 use super::source::source_for;
@@ -253,6 +254,7 @@ fn keep_waiting(rec: &mut Json, req: &Request, args: &Json, refused: Option<&str
 
 #[expect(clippy::too_many_arguments, reason = "the one caller holds each of these apart, and a struct made only to carry them would be a type with one use")]
 fn place(app: &App, vault: &Path, req: &Request, space_name: &str, note_title: &str, topic: &TopicFacts, source: Option<Source>, seen: Seen) -> Result<Outcome, String> {
+	let confined = ConfinedDir::open(vault).map_err(|err| io_failure(&err))?;
 	for link in &req.links {
 		if !seen.link_names.contains(&link.to_lowercase()) && !recorded_names(app).contains(&link.to_lowercase()) {
 			return Err(format!("There is no note named \"{link}\" to link to."));
@@ -286,14 +288,14 @@ fn place(app: &App, vault: &Path, req: &Request, space_name: &str, note_title: &
 			return Ok(Outcome::Refused(REMOVED.to_owned()));
 		}
 		let recorded = existing["path"].as_str().map(str::to_owned);
-		let mut current = seen.found.clone().or_else(|| recorded.clone().filter(|p| vault.join(p).is_file()));
+		let mut current = seen.found.clone().or_else(|| recorded.clone().filter(|p| confined.open_file(Path::new(p)).is_ok()));
 		let mut handed = false;
 		if let Some(covered) = &req.covered_by {
 			if current.is_some() {
 				return Ok(Outcome::Refused("This topic already has a note, so it cannot be marked as covered.".to_owned()));
 			}
 			if seen.covered == Some(Covered::Kept) {
-				hand_over(vault, covered, &req.topic_id)?;
+				hand_over(&confined, covered, &req.topic_id)?;
 				(current, handed) = (Some(covered.clone()), true);
 			} else {
 				save_note(rec, req, covered, NoteState::Yours, None, None);
@@ -310,9 +312,9 @@ fn place(app: &App, vault: &Path, req: &Request, space_name: &str, note_title: &
 					return Ok(Outcome::Refused(REMOVED.to_owned()));
 				}
 			}
-			return create(rec, vault, req, &data, topic, seen.taken_files).map(Outcome::Done);
+			return create(rec, &confined, req, &data, topic, seen.taken_files).map(Outcome::Done);
 		};
-		let text = fsx::read_text(&vault.join(&rel)).map_err(|e| format!("The note {rel} could not be read: {e}"))?;
+		let text = read_note_text(&confined, &rel)?;
 		let last = written_of(&existing);
 		let doc_owner = Doc::parse(&text).owner();
 		let kept = state == NoteState::Kept || handed;
@@ -326,7 +328,7 @@ fn place(app: &App, vault: &Path, req: &Request, space_name: &str, note_title: &
 		}
 		.ok_or("The note has no godspeed key.")?;
 		let new_state = if kept { NoteState::Kept } else { NoteState::Active };
-		write_file(vault, &rel, &text, &merged)?;
+		write_file(&confined, &rel, &text, &merged)?;
 		save_note(rec, req, &rel, new_state, Some(&merged), Some(&merged.text));
 		let mut left: Vec<String> = merged.kept_keys.clone();
 		left.extend(merged.kept_sections.iter().cloned());
@@ -335,11 +337,15 @@ fn place(app: &App, vault: &Path, req: &Request, space_name: &str, note_title: &
 }
 
 /// A note handed over with `godspeed: keep` gets the topic's id in place of `keep`.
-fn hand_over(vault: &Path, rel: &str, topic_id: &str) -> Result<(), String> {
-	let file = vault.join(rel);
-	let mut doc = Doc::parse(&fsx::read_text(&file).map_err(|e| format!("The note {rel} could not be read: {e}"))?);
+pub(super) fn hand_over(vault: &ConfinedDir, rel: &str, topic_id: &str) -> Result<(), String> {
+	let mut doc = Doc::parse(&read_note_text(vault, rel)?);
 	doc.set_block(OWNER_KEY, &scalar_block(OWNER_KEY, topic_id));
-	fsx::write_text_atomic(&file, &doc.render()).map_err(|e| io_failure(&e))
+	vault.write_text_atomic(Path::new(rel), &doc.render()).map_err(|e| io_failure(&e))
+}
+
+fn read_note_text(vault: &ConfinedDir, relative: &str) -> Result<String, String> {
+	let file = vault.open_file(Path::new(relative)).map_err(|err| format!("The note {relative} could not be read: {err}"))?;
+	read_opened_text(file)
 }
 
 /// File names of the notes godspeed recorded, for `links` to the notes of the same lesson.
@@ -348,32 +354,33 @@ fn recorded_names(app: &App) -> HashSet<String> {
 	rec["notes"].as_obj().into_iter().flatten().filter_map(|(_, n)| n["path"].as_str()).map(|p| p.rsplit('/').next().unwrap_or(p).trim_end_matches(".md").to_lowercase()).collect()
 }
 
-fn write_file(vault: &Path, rel: &str, before: &str, merged: &Merged) -> Result<(), String> {
+fn write_file(vault: &ConfinedDir, rel: &str, before: &str, merged: &Merged) -> Result<(), String> {
 	if merged.text == before {
 		return Ok(());
 	}
-	fsx::write_text_atomic(&vault.join(rel), &merged.text).map_err(|e| io_failure(&e))
+	vault.write_text_atomic(Path::new(rel), &merged.text).map_err(|e| io_failure(&e))
 }
 
-fn create(rec: &mut Json, vault: &Path, req: &Request, data: &NoteData, topic: &TopicFacts, mut taken_files: HashSet<String>) -> Result<Json, String> {
+fn create(rec: &mut Json, vault: &ConfinedDir, req: &Request, data: &NoteData, topic: &TopicFacts, mut taken_files: HashSet<String>) -> Result<Json, String> {
 	let folder_known = rec["folders"][req.space_id.as_str()].as_str().map(str::to_owned);
 	let folder = match &folder_known {
 		Some(folder) => folder.clone(),
 		None => {
 			let mut taken: HashSet<String> = rec["folders"].as_obj().into_iter().flatten().filter_map(|(_, v)| v.as_str().map(str::to_lowercase)).collect();
-			taken.extend(std::fs::read_dir(vault).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().to_lowercase()));
+			for entry in vault.entries().map_err(|err| io_failure(&err))? {
+				taken.insert(entry.map_err(|err| io_failure(&err))?.to_string_lossy().to_lowercase());
+			}
 			unique_name(&safe_entry_name(&data.space), &mut taken)
 		}
 	};
 	let file = unique_name(&note_file::file_name(&data.title), &mut taken_files);
 	let rel = format!("{folder}/{file}");
 	let built = note_file::build(&topic.id, data);
-	std::fs::create_dir_all(vault.join(&folder)).map_err(|e| io_failure(&e))?;
 	if folder_known.is_none() {
-		fsx::write_text_atomic(&vault.join(&folder).join(format!("{folder}.base")), &base_text(&folder)).map_err(|e| io_failure(&e))?;
+		vault.write_text_atomic(Path::new(&folder).join(format!("{folder}.base")).as_path(), &base_text(&folder)).map_err(|e| io_failure(&e))?;
 		rec.get_mut("folders").and_then(Json::as_obj_mut).ok_or("vault-notes.json has no folders.")?.insert(&req.space_id, folder.as_str());
 	}
-	fsx::write_text_atomic(&vault.join(&rel), &built.text).map_err(|e| io_failure(&e))?;
+	vault.write_text_atomic(Path::new(&rel), &built.text).map_err(|e| io_failure(&e))?;
 	save_note(rec, req, &rel, NoteState::Active, Some(&built), Some(&built.text));
 	Ok(answer("written", &rel, topic, &[]))
 }

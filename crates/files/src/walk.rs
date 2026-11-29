@@ -1,11 +1,11 @@
 //! Which supported files a linked space folder holds.
 
 use std::collections::HashSet;
-use std::fs::DirEntry;
+use std::ffi::OsString;
 use std::io;
 use std::path::Path;
 
-use gs_base::locale;
+use gs_base::{fsx::ConfinedDir, locale};
 use gs_core::contracts::space::{MAX_LINKED_FILES, extension_of};
 
 use crate::text::{TextChecks, is_readable_space_file};
@@ -64,27 +64,29 @@ pub struct Walk {
 /// noise folders are passed over; other files that can't be read are counted in `skipped`. An
 /// unreadable folder is not an empty one: the walk fails when the root can't be read (the error
 /// is for the caller to word, as `scandir`), and lists unreadable subfolders in `unreadable`.
-pub fn walk_linked_folder(root: &Path, checks: &TextChecks, skip: &Skip) -> io::Result<Walk> {
+/// The caller supplies the approved canonical root and its path policy.
+pub fn walk_linked_folder_where(root: &Path, checks: &TextChecks, skip: &Skip, permit: impl Fn(&Path) -> bool) -> io::Result<Walk> {
+	let dir = ConfinedDir::open(root)?;
 	let mut walk = Walk::default();
-	visit(root, "", &Mode::Linked { checks, skip }, false, &mut walk)?;
+	visit(&dir, root, "", &Mode::Linked { checks, skip, permit: &permit }, false, &mut walk)?;
 	Ok(walk)
 }
 
-/// Every Markdown file under `root`, at most `max`, by the same rules for hidden files and noise
-/// folders. Used to read an Obsidian vault, which has no supported-file or text checks to make.
-pub fn walk_markdown(root: &Path, max: usize) -> io::Result<Walk> {
+/// Every Markdown file under an open directory, at most `max`, using the same hidden file and
+/// noise folder rules. Both listing and reading can use the same root.
+pub fn walk_markdown_in(dir: &ConfinedDir, max: usize) -> io::Result<Walk> {
 	let mut walk = Walk::default();
-	visit(root, "", &Mode::Markdown { max }, false, &mut walk)?;
+	visit(dir, Path::new(""), "", &Mode::Markdown { max }, false, &mut walk)?;
 	Ok(walk)
 }
 
 enum Mode<'a> {
-	Linked { checks: &'a TextChecks, skip: &'a Skip },
+	Linked { checks: &'a TextChecks, skip: &'a Skip, permit: &'a dyn Fn(&Path) -> bool },
 	Markdown { max: usize },
 }
 
-fn visit(dir: &Path, rel: &str, mode: &Mode, in_skipped: bool, walk: &mut Walk) -> io::Result<()> {
-	let entries = match std::fs::read_dir(dir).and_then(|it| it.collect::<io::Result<Vec<DirEntry>>>()) {
+fn visit(dir: &ConfinedDir, location: &Path, rel: &str, mode: &Mode, in_skipped: bool, walk: &mut Walk) -> io::Result<()> {
+	let entries = match dir.entries().and_then(|it| it.collect::<io::Result<Vec<OsString>>>()) {
 		Ok(entries) => entries,
 		Err(err) if rel.is_empty() => return Err(err),
 		Err(_) => {
@@ -92,7 +94,7 @@ fn visit(dir: &Path, rel: &str, mode: &Mode, in_skipped: bool, walk: &mut Walk) 
 			return Ok(());
 		}
 	};
-	let mut named: Vec<(String, DirEntry)> = entries.into_iter().map(|e| (e.file_name().to_string_lossy().into_owned(), e)).collect();
+	let mut named: Vec<(String, OsString)> = entries.into_iter().map(|e| (e.to_string_lossy().into_owned(), e)).collect();
 	named.sort_by(|a, b| locale::compare(&a.0, &b.0));
 	for (name, entry) in named {
 		if walk.capped {
@@ -103,8 +105,14 @@ fn visit(dir: &Path, rel: &str, mode: &Mode, in_skipped: bool, walk: &mut Walk) 
 			continue;
 		}
 		let child_rel = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-		let Ok(kind) = entry.file_type() else { continue };
-		if kind.is_dir() {
+		let path = location.join(&entry);
+		if let Mode::Linked { permit, .. } = mode
+			&& !permit(&path)
+		{
+			continue;
+		}
+		let Ok(Some(is_dir)) = dir.entry_kind(&entry) else { continue };
+		if is_dir {
 			if SKIPPED_DIRS.contains(&name.as_str()) {
 				continue;
 			}
@@ -118,8 +126,11 @@ fn visit(dir: &Path, rel: &str, mode: &Mode, in_skipped: bool, walk: &mut Walk) 
 				}
 				_ => in_skipped,
 			};
-			visit(&entry.path(), &child_rel, mode, in_skipped, walk)?;
-		} else if kind.is_file() {
+			match dir.open_dir(Path::new(&entry)) {
+				Ok(child) => visit(&child, &path, &child_rel, mode, in_skipped, walk)?,
+				Err(_) => walk.unreadable.push(child_rel),
+			}
+		} else {
 			match mode {
 				Mode::Markdown { max } => {
 					if extension_of(&name) != ".md" {
@@ -131,11 +142,12 @@ fn visit(dir: &Path, rel: &str, mode: &Mode, in_skipped: bool, walk: &mut Walk) 
 						walk.files.push(child_rel);
 					}
 				}
-				Mode::Linked { checks, skip } => {
+				Mode::Linked { checks, skip, .. } => {
 					if skip.file_is_skipped(&child_rel, in_skipped) {
 						continue;
 					}
-					match is_readable_space_file(&name, || checks.file_looks_like_text(&entry.path())) {
+					let sniff = || checks.opened_looks_like_text(&path, dir.open_file(Path::new(&entry)).ok()?);
+					match is_readable_space_file(&name, sniff) {
 						None => walk.unreadable.push(child_rel),
 						Some(false) => skip_unreadable(&name, walk),
 						Some(true) if walk.files.len() == MAX_LINKED_FILES => walk.capped = true,

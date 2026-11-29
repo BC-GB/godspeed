@@ -2,13 +2,16 @@
 //! and re-encoded inline (gs_media), each PDF saved by `save_pdf` (beside the lesson, or the cheat
 //! sheet) with a note naming its path. A file that is not what it claims is a 400.
 
+use std::borrow::Cow;
 use std::path::Path;
 
 use gs_base::base64;
 use gs_base::config::resolve;
 use gs_base::hash::sha256_hex;
+use gs_base::text::slice16;
 use gs_core::messages::attachments::{ChatAttachment, PdfReader, is_pdf_type, pdf_file_name, pdf_note, pdf_note_of};
 use gs_core::messages::input_events::ChatInputError;
+use gs_core::messages::role::Role;
 use gs_json::{Json, json};
 
 use crate::App;
@@ -43,6 +46,57 @@ fn pdf_part(name: &str, bytes: &[u8], reader: PdfReader, save_pdf: &mut SavePdf)
 	}
 	let path = save_pdf(&pdf_file_name(name, &sha256_hex(bytes)), bytes).map_err(AttachmentError::Save)?;
 	Ok(pdf_note(name, &path, reader))
+}
+
+/// The first few pages of a stored learner attachment, read by the app's PDF worker.
+pub(crate) async fn pdf_excerpt(app: &App, path: &Path) -> String {
+	match app.pdf.pdf_extract(path, "1-4").await {
+		Ok(text) => format!("Text excerpt (first 4 pages, up to 8,000 characters):\n{}", slice16(&text, 0, Some(8_000))),
+		Err(_) => "The PDF's text could not be read.".to_owned(),
+	}
+}
+
+/// Saves the chat's attachments. In Talk the excerpt sits beside the note used by the chip and
+/// import, in the record that the turn writes ahead.
+pub(super) async fn chat_attachments(app: &App, chat_id: &str, files: Option<&[ChatAttachment]>, talk: bool) -> Result<Vec<Json>, AttachmentError> {
+	let Some(files) = files else { return Ok(Vec::new()) };
+	let mut save = |name: &str, bytes: &[u8]| app.stores.chats.save_attachment(chat_id, name, bytes).map(|p| p.to_string_lossy().into_owned());
+	let reader = if talk { PdfReader::OwnTools } else { PdfReader::PdfTool };
+	let mut parts = store_attachments(files, reader, &mut save)?;
+	if talk {
+		prepare_talk_pdfs(app, &mut parts).await;
+	}
+	Ok(parts)
+}
+
+async fn prepare_talk_pdfs(app: &App, parts: &mut [Json]) {
+	for part in parts {
+		if let Some((_, path)) = pdf_note_of(part["text"].str_or_empty()) {
+			let excerpt = pdf_excerpt(app, Path::new(&path)).await;
+			if let Some(obj) = part.as_obj_mut() {
+				obj.insert("pdfExcerpt", excerpt);
+			}
+		}
+	}
+}
+
+/// What the agent reads. In Talk, the saved note is replaced with the PDF excerpt and import
+/// reference. An older note can still name the file for import.
+pub(super) fn attachment_context(messages: &[Json], talk: bool) -> Cow<'_, [Json]> {
+	if !talk {
+		return Cow::Borrowed(messages);
+	}
+	let mut projected = messages.to_vec();
+	for message in projected.iter_mut().filter(|message| Role::User.is(message)) {
+		let Some(parts) = message.as_obj_mut().and_then(|obj| obj.get_mut("content")).and_then(Json::as_arr_mut) else { continue };
+		for part in parts {
+			if let Some((name, path)) = pdf_note_of(part["text"].str_or_empty()) {
+				let excerpt = part["pdfExcerpt"].as_str().unwrap_or("Attach the PDF again to include its text.");
+				*part = json!({ "type": "text", "text": format!("[Attached PDF] {name}\nPath for add_space_file only: {path}\n{excerpt}") });
+			}
+		}
+	}
+	Cow::Owned(projected)
 }
 
 /// The learner's own name for a PDF they attached in a chat, from the note beside it in that

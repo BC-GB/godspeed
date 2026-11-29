@@ -80,6 +80,7 @@ function agentOptions({ claudePath, launcher: command }, label) {
 		settingSources: [],
 		settings: SETTINGS,
 		strictMcpConfig: true,
+		extraArgs: { "disable-slash-commands": null },
 		stderr: (data) => process.stderr.write(`[claude ${label}] ${data}`),
 		...(command ? { spawnClaudeCodeProcess: launcher(command) } : { pathToClaudeCodeExecutable: claudePath }),
 	};
@@ -127,7 +128,7 @@ export function serve({ input, output, query = sdkQuery }) {
 	}
 
 	function open(message) {
-		const { session: key, cwd, readDirs, model, resume, persist, systemPrompt, tools } = message;
+		const { session: key, cwd, model, resume, persist, systemPrompt, tools } = message;
 		const session = { key, queue: inputQueue(), endAfter: new Set(), query: null, closing: false };
 		const nativeId = resume ?? randomUUID();
 		try {
@@ -135,23 +136,17 @@ export function serve({ input, output, query = sdkQuery }) {
 				prompt: session.queue,
 				options: {
 					cwd,
-					// The learner's files: read there without asking, as in cwd.
-					additionalDirectories: readDirs,
 					model: model ?? undefined,
 					...(resume ? { resume } : { sessionId: nativeId }),
 					persistSession: persist,
 					systemPrompt: { type: "preset", preset: "claude_code", append: systemPrompt },
-					disallowedTools: ["Agent", "Skill"],
+					tools: tools.length ? ["WebSearch"] : [],
 					mcpServers: { [TOOL_SERVER]: toolServer(session, tools) },
 					includePartialMessages: true,
 					permissionMode: "default",
-					canUseTool: async (tool, toolInput, { signal, toolUseID, mcpServer }) => {
-						// godspeed's own tools and the agent's own web search run without asking. The SDK
-						// says which server a tool is from; a configured server could reuse the name, never
-						// the source.
+					canUseTool: async (tool, toolInput, { mcpServer }) => {
 						if ((mcpServer?.source === "sdk" && mcpServer.name === TOOL_SERVER) || (!mcpServer && tool === "WebSearch")) return { behavior: "allow", updatedInput: toolInput };
-						const reply = await ask({ type: "approval", session: key, tool, input: toolInput, toolUseId: toolUseID ?? null }, signal, { allow: false, message: "Stopped." });
-						return reply.allow ? { behavior: "allow", updatedInput: toolInput } : { behavior: "deny", message: reply.message };
+						return { behavior: "deny", message: "This tool is unavailable in godspeed." };
 					},
 					hooks: {
 						// A question for the learner ends the turn right after its result.
@@ -176,7 +171,7 @@ export function serve({ input, output, query = sdkQuery }) {
 		const { id } = message;
 		const queue = inputQueue();
 		try {
-			const listing = query({ prompt: queue, options: { cwd: tmpdir(), persistSession: false, ...agentOptions(message, "models") } });
+			const listing = query({ prompt: queue, options: { cwd: tmpdir(), persistSession: false, tools: [], ...agentOptions(message, "models") } });
 			try {
 				write({ type: "models", id, models: await listing.supportedModels() });
 			} finally {

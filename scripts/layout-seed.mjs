@@ -13,8 +13,8 @@
  * clock; the spring exam has nothing, so a screen can ask for a sheet and a mock that the stand-in
  * helper holds unanswered. The sheet and the mocks are made the way the window makes them. Every
  * job of godspeed's (the graph, the topics, the space check, sheets and mocks) plays on the stand-in
- * helper, which gives each the fixed answer in layout-jobs.mjs (a sheet's PDF is copied into the
- * sheet's working folder, as an agent's own tools would write it). A second space, "Backend jobs",
+ * helper, which gives each the fixed answer in layout-jobs.mjs. The seed copies each PDF into the
+ * sheet's working folder as a learner would. A second space, "Backend jobs",
  * has a path toward a goal and one file read into two facts, too few to sort into topics. The window installs the plugin
  * "Flashcards", marked as from the made-up plugin list (tests/fixtures/plugins/layout-list.json)
  * at an older tag, so its sheet shows Update. No model runs; every word is fixed here.
@@ -279,6 +279,16 @@ export async function seed(dataDir, helperDir, page, log) {
 	const quiz = deadlineNamed(QUIZ);
 	const reviewQuiz = deadlineNamed(REVIEW_QUIZ);
 	const sheetOf = (deadlineId) => `/api/spaces/${space.id}/deadlines/${deadlineId}/cheat-sheet`;
+	const { folder: godspeedFolder } = await page.json("/api/agent-folder");
+	const importSheet = async (deadlineId, fixture, pages, version) => {
+		const url = sheetOf(deadlineId);
+		const { sheet } = await page.json(url);
+		const pdf = path.join(godspeedFolder, "cheat-sheets", sheet.folder, "sheet.pdf");
+		fs.copyFileSync(path.join(FIXTURES, fixture), pdf);
+		const { sheet: imported } = await page.json(url);
+		const newest = imported.versions.at(-1);
+		if (newest?.n !== version || newest.pages.length !== pages || !newest.fromFolder) throw new Error("the layout sheet was not imported");
+	};
 	const mockOf = async (deadlineId, n) => (await page.json(`/api/spaces/${space.id}/mocks?deadline=${deadlineId}`)).mocks.find((mock) => mock.n === n).id;
 	const mockAction = (mockId, body) => send(`/api/spaces/${space.id}/mocks/${mockId}`, body);
 	// The learner asks for the first sheets and mocks; the stand-in helper answers each request.
@@ -291,6 +301,8 @@ export async function seed(dataDir, helperDir, page, log) {
 	await answerQuiz(twoSheets);
 	await say(askedFirst, { type: "side", text: ASKED_FIRST });
 	await settle();
+	await importSheet(midterm, "layout-sheet-two-pages.pdf", 2, 1);
+	await importSheet(quiz, "layout-sheet-two-pages.pdf", 2, 1);
 	// The quiz's sheet is changed once, so it has two versions.
 	await send(sheetOf(quiz), { action: "ask", text: SHEET_ASKS.short });
 	// The midterm's mock is taken (paused once), ended with one question left blank, and graded.
@@ -309,6 +321,7 @@ export async function seed(dataDir, helperDir, page, log) {
 	await mockAction(running, { action: "start" });
 	await mockAction(running, { action: "answer", questionId: "q1", text: "Adding 3 happened last, so", seconds: 50, submitted: false });
 	await jobsIdle();
+	await importSheet(quiz, "layout-sheet-one-page.pdf", 1, 2);
 	// The midterm's next mock is made once the last one is graded; it waits to be started.
 	await send(`/api/spaces/${space.id}/mocks`, { deadlineId: midterm, questions: 3 });
 	await jobsIdle();

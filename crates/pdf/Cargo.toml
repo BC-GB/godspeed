@@ -14,6 +14,9 @@ pdfium-render.workspace = true
 image.workspace = true
 tokio.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["process", "std"] }
+
 [features]
 test-support = []
 

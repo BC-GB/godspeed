@@ -85,7 +85,7 @@ impl Protected {
 	pub fn hides(&self, path: &Path) -> bool {
 		let parts = parts(path);
 		let Some(name) = parts.last() else { return false };
-		name.starts_with(".env")
+		parts.iter().any(|part| part.starts_with(".env"))
 			|| self.roots.iter().any(|root| parts.starts_with(root))
 			|| self.data_folders.iter().any(|folder| parts.len() == folder.len() + 1 && parts.starts_with(folder) && is_secret(name))
 	}

@@ -10,6 +10,7 @@ import { useMenuDismiss } from "@/frontend/components/use-menu-dismiss";
 const PROBLEM_LINE: Record<FolderProblem, string> = {
 	missing: "Can't find this folder. It may have been moved, renamed or on a drive that isn't plugged in. Its files and facts are kept.",
 	"not-responding": "This folder isn't answering right now, so nothing is removed. If it's on Google Drive, make sure Drive is open and not paused.",
+	reselect: "Godspeed needs you to confirm this folder before reading it. Its files and facts are kept.",
 	empty: "This folder shows no files right now, so nothing is removed. If you emptied it on purpose, unlink it.",
 	"too-many-files": `Only the first ${MAX_LINKED_FILES} files were added. Link a smaller folder to choose which ones.`,
 };
@@ -49,7 +50,7 @@ export function LinkedFolderButton({
 		act();
 	};
 	const { problem } = status;
-	const unreadable = problem === "missing" || problem === "not-responding";
+	const unreadable = problem === "missing" || problem === "not-responding" || problem === "reselect";
 	const skipped = skippedLines(status.skipped);
 	return (
 		<>

@@ -7,13 +7,13 @@ import { ChatActionsContext } from "@/frontend/components/chat-actions-context";
 import { useArtifactInvert } from "@/frontend/components/artifacts/use-artifact-invert";
 import { saveText, slugFilename } from "@/frontend/components/artifacts/download";
 import { DispatchCard } from "@/frontend/components/artifacts/dispatch-card";
+import { demoPolicy } from "@/shared/core";
 import type { ArtifactPartProps, DemoResult } from "@/shared/core";
 
 /**
  * Demo artifact card: while the part is input-available, a job activity
  * card (the chat view's jobs feed — the job-card idiom); when output-available, the demo
- * runs in a SANDBOXED iframe (sandbox="allow-scripts", no allow-same-origin →
- * no access to app storage/cookies/DOM).
+ * runs in an opaque sandbox with an offline content security policy.
  *
  * The bridge script is auto-injected into
  * every demo by buildDemoSrcDoc — never the model's job: ResizeObserver →
@@ -46,10 +46,20 @@ setTimeout(post,50);
 setTimeout(post,400);
 })();</script>`;
 
-/** Inject the bridge before </body> (or at the end of a body-less document). */
+const FRAME_BRIDGE_SCRIPT = `<script>
+window.addEventListener("message", function (event) {
+  if (event.source === document.querySelector("iframe")?.contentWindow) parent.postMessage(event.data, "*");
+});
+</script>`;
+
+/** Keep the navigation policy in an outer document the generated page cannot edit. */
 function buildDemoSrcDoc(html: string): string {
-	if (/<\/body>/i.test(html)) return html.replace(/<\/body>/i, `${DEMO_BRIDGE_SCRIPT}</body>`);
-	return `${html}${DEMO_BRIDGE_SCRIPT}`;
+	const demo = /<\/body>/i.test(html) ? html.replace(/<\/body>/i, () => `${DEMO_BRIDGE_SCRIPT}</body>`) : `${html}${DEMO_BRIDGE_SCRIPT}`;
+	const srcDoc = demo.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+	return `<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="${demoPolicy.contentSecurityPolicy}">
+<style>html,body{margin:0;overflow:hidden}iframe{display:block;width:100%;height:100vh;border:0}</style>
+${FRAME_BRIDGE_SCRIPT}<iframe title="Interactive demo" sandbox="allow-scripts" scrolling="no" srcdoc="${srcDoc}"></iframe>`;
 }
 
 interface DemoBridgeState {
@@ -184,6 +194,7 @@ function DemoFrame({
 				// allow-scripts ONLY — no allow-same-origin: the demo can run code
 				// but never touch the app's storage, cookies, or DOM.
 				sandbox="allow-scripts"
+				referrerPolicy="no-referrer"
 				srcDoc={srcDoc}
 				// scrolling OFF: the bridge auto-sizes the
 				// iframe to its content, so an internal scrollbar can only appear

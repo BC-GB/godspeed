@@ -1,19 +1,19 @@
-//! Shared plumbing for the learner-filesystem tools (ls, find, grep, read). Read-only by
-//! construction: relative paths and default roots resolve against the learner's home, and
-//! walks never enter the noise folders.
+//! Shared plumbing for lesson file tools. The lesson grants the roots, and walks skip dependency
+//! directories, repository metadata and system support folders.
 
-use std::fs::FileType;
+use std::ffi::OsString;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use gs_base::config::{home_dir, is_absolute, resolve};
+use gs_base::fsx::ConfinedDir;
 use gs_base::{fsx, num, posix, text};
 use gs_json::Json;
 
 /// The output ceiling for every fs tool.
 pub(crate) const MAX_OUTPUT_BYTES: usize = 50 * 1024;
 pub(crate) const GREP_MAX_LINE_LENGTH: usize = 500;
-/// Wall-clock budget for tree walks (find and grep over a whole home folder).
+/// Wall-clock budget for tree walks by find and grep.
 pub(crate) const WALK_TIMEOUT_MS: i64 = 10_000;
 
 /// A path argument: absolute stays, a leading `~` means home, relative or absent means home.
@@ -78,8 +78,7 @@ pub(crate) fn cap_output(lines: &[String]) -> (String, bool) {
 }
 
 /// True if the first 8 KB hold a NUL byte (a binary file). Err is Node's message.
-pub(crate) fn is_binary_file(file: &Path) -> Result<bool, String> {
-	let open = std::fs::File::open(file).map_err(|e| fsx::node_error_message(&e, "open", file))?;
+pub(crate) fn is_binary_file(open: std::fs::File, file: &Path) -> Result<bool, String> {
 	let mut head = Vec::new();
 	open.take(8192).read_to_end(&mut head).map_err(|e| read_error(&e, file))?;
 	Ok(head.contains(&0))
@@ -102,21 +101,11 @@ pub(crate) fn truncate_grep_line(line: &str) -> (String, bool) {
 	(format!("{}\u{2026} [truncated]", text::slice16(line, 0, Some(GREP_MAX_LINE_LENGTH as i64))), true)
 }
 
-/// One entry of a folder.
-pub(super) struct DirItem {
-	pub name: String,
-	pub file_type: Option<FileType>,
-}
-
-/// A folder's entries in byte order of their names, the order libuv's scandir gives.
-pub(super) fn read_dir_items(dir: &Path) -> io::Result<Vec<DirItem>> {
-	let mut items = Vec::new();
-	for entry in std::fs::read_dir(dir)? {
-		let entry = entry?;
-		items.push(DirItem { name: entry.file_name().to_string_lossy().into_owned(), file_type: entry.file_type().ok() });
-	}
-	items.sort_by(|a, b| a.name.cmp(&b.name));
-	Ok(items)
+/// A folder's entry names in byte order, read using its open handle.
+pub(super) fn sorted_entries(dir: &ConfinedDir) -> io::Result<Vec<OsString>> {
+	let mut entries = dir.entries()?.collect::<io::Result<Vec<_>>>()?;
+	entries.sort();
+	Ok(entries)
 }
 
 #[cfg(test)]

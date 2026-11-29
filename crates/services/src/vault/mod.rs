@@ -18,6 +18,7 @@ mod write;
 use std::io;
 use std::path::Path;
 
+use gs_agent::fs_tools::protected::Protected;
 use parking_lot::Mutex;
 
 use crate::App;
@@ -72,6 +73,7 @@ impl VaultError {
 fn with_reader<T>(app: &App, read: impl FnOnce(&mut VaultReader) -> T) -> Result<T, VaultError> {
 	let setting = setup::setting(app).map_err(VaultError::Failed)?;
 	let root = setting.path.ok_or(VaultError::NoVault)?;
+	Protected::new(&app.paths.home, &app.paths.data).refuse(&root, Path::new(&root)).map_err(VaultError::Failed)?;
 	let mut held = app.vault.reader.lock();
 	let reader = match held.take() {
 		Some(reader) if reader.root() == Path::new(&root) => reader,

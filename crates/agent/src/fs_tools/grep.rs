@@ -1,7 +1,7 @@
 //! The grep tool: a pattern searched in one file or under a folder, as `path:LINE: text` lines
 //! with optional `path-LINE- text` context.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gs_base::re::{self, Re};
@@ -11,7 +11,8 @@ use gs_engine::turn::abort::Abort;
 use gs_engine::turn::tool::Tool;
 use gs_json::Json;
 
-use super::fs_shared::{GREP_MAX_LINE_LENGTH, MAX_OUTPUT_BYTES, WALK_TIMEOUT_MS, byte_len, format_size, is_binary_file, off_thread, output_limit, resolve_source_path, truncate_grep_line};
+use super::access::FileAccess;
+use super::fs_shared::{GREP_MAX_LINE_LENGTH, MAX_OUTPUT_BYTES, WALK_TIMEOUT_MS, byte_len, format_size, is_binary_file, off_thread, output_limit, truncate_grep_line};
 use super::glob::GlobMatcher;
 use super::protected::Protected;
 use crate::tools::fn_tool::FnTool;
@@ -22,12 +23,12 @@ const DEFAULT_LIMIT: usize = 100;
 /// Bigger files are skipped in a walk, and named by a message when asked for directly.
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
-pub fn grep_tool() -> Arc<dyn Tool> {
+pub fn grep_tool(access: FileAccess) -> Arc<dyn Tool> {
 	let parameters = schema::object(
 		&["pattern"],
 		vec![
 			("pattern", string_min(1, "Search pattern (regex or literal string)")),
-			("path", string("Directory or file to search (default: the learner's home directory)")),
+			("path", string("Directory or file to search (default: the lesson's working folder)")),
 			("glob", string("Filter files by glob pattern, e.g. '*.ts' or '**/*.spec.ts'")),
 			("ignoreCase", boolean("Case-insensitive search (default: false)")),
 			("literal", boolean("Treat pattern as literal string instead of regex (default: false)")),
@@ -42,29 +43,35 @@ pub fn grep_tool() -> Arc<dyn Tool> {
 			output_limit()
 		),
 		parameters,
-		|args, ctx| async move {
-			if ctx.abort.is_aborted() {
-				return Ok(Json::Str("Operation aborted".to_owned()));
+		move |args, ctx| {
+			let access = access.clone();
+			async move {
+				if ctx.abort.is_aborted() {
+					return Ok(Json::Str("Operation aborted".to_owned()));
+				}
+				let given = args["path"].str_or_empty().to_owned();
+				let abort = ctx.abort;
+				off_thread(move || {
+					let guard = Protected::current();
+					let path = access.path(&given, &guard)?;
+					let request = Request {
+						path,
+						pattern: args["pattern"].str_or_empty().to_owned(),
+						glob: args["glob"].as_str().filter(|g| !g.is_empty()).map(str::to_owned),
+						ignore_case: args["ignoreCase"].truthy(),
+						literal: args["literal"].truthy(),
+						context: args["context"].as_i64().map_or(0, |c| c.max(0) as usize),
+						limit: args["limit"].as_i64().map_or(DEFAULT_LIMIT, |l| l.max(1) as usize),
+					};
+					grep(&request, &abort, &access, &guard)
+				}).await
 			}
-			let request = Request {
-				given: args["path"].str_or_empty().to_owned(),
-				path: resolve_source_path(args["path"].as_str()),
-				pattern: args["pattern"].str_or_empty().to_owned(),
-				glob: args["glob"].as_str().filter(|g| !g.is_empty()).map(str::to_owned),
-				ignore_case: args["ignoreCase"].truthy(),
-				literal: args["literal"].truthy(),
-				context: args["context"].as_i64().map_or(0, |c| c.max(0) as usize),
-				limit: args["limit"].as_i64().map_or(DEFAULT_LIMIT, |l| l.max(1) as usize),
-			};
-			off_thread(move || grep(&request, &ctx.abort)).await
 		},
 	).into_arc()
 }
 
 struct Request {
-	/// The path as the caller wrote it.
-	given: String,
-	path: std::path::PathBuf,
+	path: PathBuf,
 	pattern: String,
 	glob: Option<String>,
 	ignore_case: bool,
@@ -75,13 +82,11 @@ struct Request {
 
 /// A file to scan: where it is, and how its matches are named.
 struct Target {
-	full: String,
+	full: PathBuf,
 	name: String,
 }
 
-fn grep(req: &Request, abort: &Abort) -> Result<Json, String> {
-	let guard = Protected::current();
-	guard.refuse(&req.given, &req.path)?;
+fn grep(req: &Request, abort: &Abort, access: &FileAccess, guard: &Protected) -> Result<Json, String> {
 	let shown = req.path.display();
 	let meta = std::fs::metadata(&req.path).map_err(|_| format!("Path not found: {shown}"))?;
 	let is_directory = meta.is_dir();
@@ -92,8 +97,9 @@ fn grep(req: &Request, abort: &Abort) -> Result<Json, String> {
 	let mut targets: Vec<Target> = Vec::new();
 	let (mut timed_out, mut aborted) = (false, false);
 	if is_directory {
+		let Ok(directory) = access.directory(&req.path) else { return Ok(Json::Str("No matches found".to_owned())) };
 		let glob = req.glob.as_deref().map(GlobMatcher::new);
-		let walked = walk_files(&req.path, abort, &guard, |full, relative| {
+		let walked = walk_files(&req.path, &directory, abort, guard, |full, relative| {
 			if glob.as_ref().is_none_or(|g| g.matches(relative)) {
 				targets.push(Target { full: full.to_owned(), name: relative.to_owned() });
 			}
@@ -106,11 +112,11 @@ fn grep(req: &Request, abort: &Abort) -> Result<Json, String> {
 		if meta.len() > MAX_FILE_BYTES {
 			return Ok(Json::Str(format!("File is {}, over the {} grep limit. Use read with offset/limit instead.", format_size(meta.len()), format_size(MAX_FILE_BYTES))));
 		}
-		if is_binary_file(&req.path).unwrap_or(true) {
+		if is_binary_file(access.open(&req.path)?, &req.path).unwrap_or(true) {
 			return Ok(Json::Str("Binary file, not searched. For a PDF, dispatch a pdf job if you have that tool.".to_owned()));
 		}
 		let name = req.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-		targets.push(Target { name, full: req.path.to_string_lossy().into_owned() });
+		targets.push(Target { name, full: req.path.clone() });
 	}
 
 	let mut scan = Scan { req, regex: &regex, out: Vec::new(), out_bytes: 0, output_capped: false, match_count: 0, limit_reached: false, lines_truncated: false };
@@ -131,7 +137,7 @@ fn grep(req: &Request, abort: &Abort) -> Result<Json, String> {
 			scan.limit_reached = true;
 			break;
 		}
-		scan.file(target);
+		scan.file(target, access);
 		if scan.limit_reached || scan.output_capped {
 			break;
 		}
@@ -152,8 +158,8 @@ struct Scan<'a> {
 }
 
 impl Scan<'_> {
-	fn file(&mut self, target: &Target) {
-		let Some(content) = read_searchable(Path::new(&target.full)) else { return };
+	fn file(&mut self, target: &Target, access: &FileAccess) {
+		let Some(content) = read_searchable(access, &target.full) else { return };
 		let lines: Vec<&str> = content.split('\n').collect();
 		for (i, line) in lines.iter().enumerate() {
 			if self.output_capped {
@@ -212,11 +218,16 @@ impl Scan<'_> {
 
 /// The file's lines joined by `\n` (any line ending), or None when it is gone, over the size
 /// cap, binary or unreadable: a walk skips those without a word.
-fn read_searchable(file: &Path) -> Option<String> {
-	let size = std::fs::metadata(file).ok()?.len();
-	if size > MAX_FILE_BYTES || is_binary_file(file).unwrap_or(true) {
+fn read_searchable(access: &FileAccess, path: &Path) -> Option<String> {
+	let file = access.open(path).ok()?;
+	if file.metadata().ok()?.len() > MAX_FILE_BYTES {
 		return None;
 	}
-	let content = text::from_utf8_lossy(&std::fs::read(file).ok()?);
+	let mut bytes = Vec::new();
+	std::io::Read::read_to_end(&mut std::io::Read::take(file, MAX_FILE_BYTES + 1), &mut bytes).ok()?;
+	if bytes.len() as u64 > MAX_FILE_BYTES || bytes.iter().take(8192).any(|&byte| byte == 0) {
+		return None;
+	}
+	let content = text::from_utf8_lossy(&bytes);
 	Some(content.replace("\r\n", "\n").replace('\r', "\n"))
 }

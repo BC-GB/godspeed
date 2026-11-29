@@ -50,8 +50,8 @@ impl SpaceActions {
 			}
 			// A file built in the godspeed folder's made/ is the agent's own: its next build replaces it.
 			let added = match made_path(&self.app, path) {
-				Some(made_from) => add_made_file(&self.app, space_id, path, &made_from, kind).map(|(file, replaced)| (file, changing(replaced))),
-				None => add_file_from_path(&self.app, space_id, path, kind).map(|file| (file, "Adding")).map_err(|failure| failure.error),
+				Some(made_from) => add_made_file(&self.app, &self.files, space_id, path, &made_from, kind).map(|(file, replaced)| (file, changing(replaced))),
+				None => add_file_from_path(&self.app, &self.files, space_id, path, kind).map(|file| (file, "Adding")).map_err(|failure| failure.error),
 			};
 			match added {
 				Ok(added) => added,
@@ -197,14 +197,17 @@ mod tests {
 		assert_eq!(json!([view["files"][0]["madeFrom"], view["files"][0]["lessonId"]]), json!(["made/Algebra/Practice test.md", lesson]));
 		assert!(crate::app::agent_memory::current_agent_briefing(&app, 4000).contains(&format!("lesson_id \"{lesson}\", its files: Practice test.md")));
 
-		// A file from anywhere else is the learner's: a second copy, never replaced.
-		let own = root.join("Notes.md");
+		// An ordinary file in the allowed folder is the learner's. Each import makes a copy.
+		let own = folder.parent().unwrap().parent().unwrap().join("Notes.md");
 		gs_base::fsx::write_text_atomic(&own, "Mine.").unwrap();
 		for _ in 0..2 {
 			let (copied, _) = value(actions.add_space_file(&json!({ "space_id": space_id, "path": own.to_string_lossy(), "kind": "study" })));
 			assert_eq!(copied["file"].get("madeFrom"), None);
 		}
 		assert_eq!(app.stores.spaces.get_space(&space_id).unwrap()["files"].as_arr().unwrap().len(), 3);
+		let unrelated = root.join("Unrelated.md");
+		gs_base::fsx::write_text_atomic(&unrelated, "An unrelated file.").unwrap();
+		assert!(matches!(add(&unrelated, &lesson), ToolOutcome::Err(error) if error.starts_with("Access denied")));
 		match add(&built, "chat_none") {
 			ToolOutcome::Err(error) => assert_eq!(error, "No lesson \"chat_none\" in this space. Use list_lessons."),
 			ToolOutcome::Ok { .. } => panic!("a lesson that is not in the space was taken"),

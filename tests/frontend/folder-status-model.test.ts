@@ -51,6 +51,7 @@ describe("the folder line", () => {
 		assert.equal(folderStatusLine(LOCAL, ok({ problem: "missing" }), NOW).text, "Can't find this folder");
 		assert.deepEqual(folderStatusLine(DRIVE, ok({ problem: "not-responding" }), NOW), { text: "Google Drive isn't responding. It may be paused or offline. Your files stay.", warn: true });
 		assert.equal(folderStatusLine(LOCAL, ok({ problem: "not-responding" }), NOW).text, "This folder isn't responding. Your files stay.");
+		assert.deepEqual(folderStatusLine(LOCAL, ok({ problem: "reselect" }), NOW), { text: "Select the linked folder again. Your files stay.", warn: true });
 		assert.equal(folderStatusLine(DRIVE, ok({ problem: "empty" }), NOW).text, "Google Drive is starting, waiting to check");
 		assert.equal(folderStatusLine(LOCAL, ok({ problem: "empty" }), NOW).text, "This folder looks empty, waiting to check");
 		assert.deepEqual(folderStatusLine(DRIVE, ok({ settling: 3 }), NOW), { text: "3 files still downloading", warn: false });

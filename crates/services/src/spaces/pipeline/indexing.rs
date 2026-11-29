@@ -5,15 +5,17 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gs_base::hash::sha256_text;
-use gs_base::{fsx, tasks::detach};
+use gs_base::tasks::detach;
 use gs_core::contracts::space::{extension_of, is_recording_file, is_transcript_file};
 use gs_core::spaces::kept_pages::with_kept_pages;
 use gs_core::spaces::file_state::FileStatus;
+use gs_files::text::{limit_extracted_text, read_extracted_text};
 use gs_json::Json;
 
 use super::queue::{TextError, file_text, still_there};
+use crate::spaces::file_source::FileSource;
 use crate::spaces::files::file_in;
-use crate::spaces::space_card::{space_file_path, transcript_path_of};
+use crate::spaces::space_card::transcript_path_of;
 use crate::spaces::text_cache::read_kept_pages;
 use crate::App;
 
@@ -29,12 +31,12 @@ pub(super) async fn index_for_search(app: &Arc<App>, space_id: &str, file: &Json
 		return;
 	}
 	let source = if is_transcript_file(name) {
-		fsx::read_text(abs).map_err(|err| fsx::node_error_message(&err, "open", abs))
+		read_extracted_text(abs)
 	} else if let Some(text) = text {
 		Ok(text.to_owned())
 	} else if is_recording_file(name) {
 		let Some(transcript) = transcript_path_of(app, space_id, file_id).filter(|t| t.exists()) else { return };
-		fsx::read_text(&transcript).map_err(|err| fsx::node_error_message(&err, "open", &transcript))
+		read_extracted_text(&transcript)
 	} else {
 		file_text(app, space_id, file, abs, fp).await.map_err(|err| match err {
 			TextError::WhisperMissing(message) | TextError::Failed(message) => message,
@@ -46,13 +48,34 @@ pub(super) async fn index_for_search(app: &Arc<App>, space_id: &str, file: &Json
 				let guard = app.locks.lock(gs_base::locks::LockKey::Space(space_id));
 				still_there(app, space_id, file_id).then_some(guard)
 			};
-			app.search.index_space_file(space_id, file_id, name, &indexed_fp, &with_kept_pages(&source, &kept), still_listed).await
+			match limit_extracted_text(with_kept_pages(&source, &kept)) {
+				Ok(indexed) => app.search.index_space_file(space_id, file_id, name, &indexed_fp, &indexed, still_listed).await,
+				Err(err) => Err(err),
+			}
 		}
 		Err(err) => Err(err),
 	};
 	if let Err(err) = indexed {
 		eprintln!("[spaces] could not index {name} for search: {err}");
 	}
+}
+
+async fn index_file_from_disk(app: &Arc<App>, record: &Json, file: &Json) {
+	let source = match FileSource::open(app, record, file).await {
+		Ok(source) => source,
+		Err(err) => {
+			eprintln!("[spaces] could not open {} for search: {}", file["name"].str_or_empty(), err.message);
+			return;
+		}
+	};
+	let fp = file["contentFp"].str_or_empty();
+	if let FileSource::Linked(snapshot) = &source
+		&& snapshot.fingerprint() != fp
+	{
+		// A newer version will be indexed by the corresponding folder update.
+		return;
+	}
+	index_for_search(app, record["id"].str_or_empty(), file, source.path(), fp, None).await;
 }
 
 /// The version the index records: the file's fingerprint, and with kept pages also a hash of them,
@@ -71,11 +94,10 @@ pub(in crate::spaces) fn reindex_kept_pages(app: &Arc<App>, space_id: &str, file
 	static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 	let Some(record) = app.stores.spaces.get_space(space_id) else { return };
 	let Some(file) = file_in(&record, file_id).cloned() else { return };
-	let Some(abs) = space_file_path(app, &record, &file) else { return };
-	let (app, space_id) = (app.clone(), space_id.to_owned());
+	let app = app.clone();
 	detach("spaces", async move {
 		let _turn = ONE_AT_A_TIME.lock().await;
-		index_for_search(&app, &space_id, &file, Path::new(&abs), file["contentFp"].str_or_empty(), None).await;
+		index_file_from_disk(&app, &record, &file).await;
 	});
 }
 
@@ -91,9 +113,7 @@ pub(super) async fn index_unindexed_files(app: &Arc<App>) {
 			if !matches!(FileStatus::of(file), Some(FileStatus::Ready | FileStatus::Failed)) || !file["contentFp"].truthy() {
 				continue;
 			}
-			if let Some(abs) = space_file_path(app, &record, file).filter(|p| Path::new(p).exists()) {
-				index_for_search(app, record["id"].str_or_empty(), file, Path::new(&abs), file["contentFp"].str_or_empty(), None).await;
-			}
+			index_file_from_disk(app, &record, file).await;
 		}
 	}
 }
@@ -107,6 +127,7 @@ mod tests {
 	use super::*;
 	use crate::app::test_support::scratch_dir;
 	use crate::spaces::files::replace_copied_file;
+	use crate::spaces::space_card::space_file_path;
 	use crate::spaces::space_search::space_search;
 	use crate::spaces::text_cache::{read_cached_text, write_cached_text};
 	use crate::spaces::{keep_page, kept_pages_at, write_agent_file};
@@ -194,20 +215,21 @@ mod tests {
 		assert!(read("p. 2", true).ends_with(&note));
 		assert!(!read("p. 2", false).contains("Formulas on") && !read("p. 1", true).contains("Formulas on"));
 
-		let kept = kept_pages_at(&app, Path::new(&abs)).await.unwrap();
+		let canonical = gs_base::fsx::without_long_prefix(std::fs::canonicalize(&abs).unwrap());
+		let kept = kept_pages_at(&app, &space_id, &canonical, &fp).await.unwrap();
 		assert!(kept.pages.is_empty());
 		// A same-named copy somewhere else is another file.
 		let copy = root.join("elsewhere").join(Path::new(&abs).file_name().unwrap());
 		std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
 		std::fs::copy(&abs, &copy).unwrap();
-		assert!(kept_pages_at(&app, &copy).await.is_none());
+		assert!(kept_pages_at(&app, &space_id, &copy, &fp).await.is_none());
 		keep_page(&app, &kept, 2, "Force is $F = ma$.").unwrap();
 		let kept_fp = indexed_fp(&fp, &read_kept_pages(&app, &space_id, &file_id, &fp));
 		wait_indexed(&app, &space_id, &file_id, &kept_fp).await;
 		let after = page_two();
 		assert_eq!((&after["id"], after["text"].as_str()), (&before["id"], Some("Force is $F = ma$.")));
 		assert!(!read("p. 2", true).contains("Formulas on"), "a kept page");
-		assert_eq!(kept_pages_at(&app, Path::new(&abs)).await.unwrap().pages.into_iter().collect::<Vec<_>>(), [(2, "Force is $F = ma$.".to_owned())]);
+		assert_eq!(kept_pages_at(&app, &space_id, &canonical, &fp).await.unwrap().pages.into_iter().collect::<Vec<_>>(), [(2, "Force is $F = ma$.".to_owned())]);
 		// The next scan finds that index and leaves the table alone.
 		let table = app.paths.data.join("spaces").join(&space_id).join("search/passages.json");
 		let written = std::fs::metadata(&table).unwrap().modified().unwrap();
@@ -221,7 +243,8 @@ mod tests {
 		write_cached_text(&app, &space_id, &file_id, &new_fp, "--- Page 1 ---\nOne.\n--- Page 2 ---\nForce, changed.\n--- Page 3 ---\nThree.");
 		wait_indexed(&app, &space_id, &file_id, &new_fp).await;
 		assert_eq!(page_two()["text"].as_str(), Some("Force, changed."));
-		assert!(kept_pages_at(&app, Path::new(&abs)).await.unwrap().pages.is_empty());
+		assert!(kept_pages_at(&app, &space_id, &canonical, &fp).await.is_none());
+		assert!(kept_pages_at(&app, &space_id, &canonical, &new_fp).await.unwrap().pages.is_empty());
 		assert!(read_kept_pages(&app, &space_id, &file_id, &fp).is_empty());
 		assert_eq!(keep_page(&app, &kept, 2, "Old."), Err("the file changed or was removed while it was read, so nothing was saved".to_owned()));
 	}

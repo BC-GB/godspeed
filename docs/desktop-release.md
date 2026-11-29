@@ -15,7 +15,7 @@ How the desktop app is built, checked in CI and released, and how Electron insta
 - Windows code signing is off on purpose. SmartScreen may warn about an unknown publisher on first install.
 - Linux builds run in an Ubuntu 22.04 container so the app runs on Ubuntu 22.04 and Debian 12. A release step fails if `godspeed`, `godspeed-server`, `libpdfium.so` or `libonnxruntime.so` needs glibc newer than 2.35 or libstdc++ newer than GLIBCXX 3.4.30.
 - The Linux release job sets `APPIMAGE_EXTRACT_AND_RUN=1` (containers have no FUSE).
-- The container's Linux packages step keeps its downloaded packages in the cache for a week (key `debs-jammy-<year>-<week>`, saved by runs that are not a tag or a pull request), reads them from `azure.archive.ubuntu.com`, and gives a download 30 seconds and three tries: the package servers were once so slow that this one-minute step ran for up to an hour.
+- The container's Linux packages step keeps its downloaded packages in the cache for a week under `debs-jammy-<year>-<week>`. Rehearsals and CI on main save that cache. The packages come from the signed Ubuntu archives at `azure.archive.ubuntu.com`.
 
 ### The app icon
 
@@ -60,10 +60,10 @@ The release workflow's package job runs these steps on each OS.
 8. `npx tauri bundle`, with step 6's options and `--bundles <app,dmg | nsis | appimage,deb>`, packs, signs and notarizes what step 6 built. It compiles nothing.
 9. `node scripts/release-assets.mjs <mac|mac-intel|windows|linux>` copies the bundler's files into `dist/` under the download names, with their `.sig` files. For `mac` it also zips the app for Electron installs.
 10. `node scripts/smoke-app.mjs <the app's binary>` starts the packaged app once and waits for its "window open" log line.
-11. Mac, tag push only: the signature checks (below). Linux: the glibc check.
+11. Signed Mac release builds check the signatures as described below. Linux builds check glibc.
 12. `node scripts/release-feeds.mjs dist --mac-staging <share>` runs once, on every package job's `dist/` together, and writes the four feeds.
 
-The checks job runs beside it on each OS, on its own runner, because its builds are debug builds:
+The checks run before packaging on each OS and use separate runners for their debug builds.
 
 1. Intel Macs: `cargo test -p gs-search`. No other job runs the search model on the ONNX Runtime Intel Macs load.
 2. `cargo build -p gs-shell --features self-test`, then `godspeed --self-test` (`xvfb-run -a` on Linux).
@@ -73,7 +73,7 @@ Notes:
 - ONNX Runtime: Apple Silicon Macs and Windows link it into the server. Linux loads it from the resources folder, the Intel Mac app from `Contents/Frameworks`. Intel Macs get 1.23.2, the last version Microsoft released for them, and `ort` asks for no newer API there (`crates/search/Cargo.toml`).
 - Step 6 runs two cargo builds at once on a machine with 12 GB of memory or more, because the server and the app each end in a release link of several minutes. With less memory (GitHub's Apple chip Mac has 7 GB) it runs them one after the other, both in `target/`, so the second build reuses what the first compiled: side by side they swapped and took 22 minutes where a row takes 14. Side by side, the app is built by `tauri build --no-bundle` into `target/` and the server by `cargo build -p gs-server` into `target/server/`: one target folder takes one cargo at a time. Whatever the folder, the staged copy in `crates/shell/binaries/` is the server every later step uses. One cargo building both would give the two programs each other's dependency features (the server's TLS library and the app's would both end up in each), so they stay two builds. Without `--app`, `stage-app.mjs` builds only the server, as CI's desktop job does.
 - The app's build step copies `externalBin` and fails when the file is missing, so step 6 builds the app with an empty `externalBin` list. The bundler reads the real list from its own options.
-- On a Mac tag push, step 8 is tried up to three times, 60 s apart, but only when its log shows Apple's timestamp or notary service not answering (`A timestamp was expected but was not found`, `The timestamp service is not available`, `NSURLErrorDomain`, `HTTP status code: 5xx`). Any other failure, such as a wrong identity or a rejected app, fails at once. Tauri's `codesign` and `notarytool` calls have no retry of their own.
+- A signed Mac release tries step 8 up to three times, 60 s apart, when the log shows Apple's timestamp or notary service failed to answer (`A timestamp was expected but was not found`, `The timestamp service is not available`, `NSURLErrorDomain`, `HTTP status code: 5xx`). Any other failure, such as a wrong identity or a rejected app, fails at once. Tauri's `codesign` and `notarytool` calls have no retry of their own.
 - With `TAURI_SIGNING_PRIVATE_KEY` set, the bundler writes a `.sig` beside each updater file.
 - `smoke-app.mjs` starts the installed setup on Windows, the installed `.deb` and the AppImage on Linux, and the `.app` on the Mac. It refuses to run outside CI, because a packaged app uses the real godspeed data of whoever runs it. It reads the app's output through pipes and stops the app with its whole process tree, so nothing the app started can keep the step open. The smoke and check steps have limits of 5 to 10 minutes.
 - The self-test runs the demo runner in the real app on that OS. Planted errors and a probe value come back, every loopback request is blocked, downloads and navigations from a demo change nothing, and an invoke from the demo window is refused.
@@ -130,24 +130,23 @@ The Ubuntu job keeps the downloaded Linux packages in the cache, because the run
 
 ### Manual run (rehearsal)
 
-Start it from **Run workflow**. A weekly scheduled run and the CI `release-cache` job start one on main too. It builds all four apps without Apple signing, signs the updater files with a throwaway key made in the run, and saves `dist/` and the four feeds as workflow artifacts for 7 days. It never creates or uploads to a release, and the verify job is skipped. Input `staging_percentage` (default `10`) sets the share written into the rehearsal's `latest-mac.yml`.
+Start it from **Run workflow** with `release_tag` blank. The weekly schedule and the CI `release-cache` job also start rehearsals on `main`. Rehearsals build all four apps, sign only the updater files with a throwaway key and save the downloads and feeds as workflow artifacts for seven days. A manual rehearsal defaults `staging_percentage` to `10`.
 
-### Tag push
+### Signed release from main
 
-Push tag `v<package.json version>`.
+After the release commit passes CI and lands on protected `main`, push the matching `v<package.json version>` tag. Select `main` in **Run workflow** and enter that tag in `release_tag`. The tag must resolve to the exact `main` commit that starts the workflow. The workflow records both that commit and the tag object and checks the tag again before changing the draft or uploading assets.
 
-1. `quality` checks the tag matches `package.json`, then runs `npm run check`.
-2. `draft` makes or reuses a **single draft release** with the alpha line, the download table and the notes from `src/shared/changelog.json`. A version with no notes, a published release or two matching releases fail it.
-3. The four `package` jobs check every secret is set, then build, sign, check and upload their downloads to the draft.
-4. The four `checks` jobs run the debug checks beside them.
-5. `feeds` writes the four feeds from all downloads and uploads them.
-6. `verify` checks the draft, read-only, after `quality`, `checks` and `feeds`.
+1. `source` resolves the tag and confirms `package.json` matches it.
+2. `quality` and `checks` verify that same commit before any draft creation or signing job starts.
+3. `draft` makes or reuses one draft with the download table and notes from `src/shared/changelog.json`. Missing notes, a published release or multiple matches fail the job.
+4. The four `package` jobs use the signing environment, build and check the signed downloads, then save them as workflow artifacts.
+5. `feeds` writes the four update feeds from those artifacts. `upload` gathers and uploads the downloads and feeds to the draft. `verify` checks the result before the owner publishes.
 
-The workflow never publishes. Uploads use `--clobber`, so a rerun replaces same-named assets.
+Configure [the signing environment](#secrets) before the first signed run. Protect version tags against updates and deletion in GitHub. Uploads use `--clobber`, so a rerun of the same workflow replaces same-named draft assets. The Windows isolated Study fork keeps native releases disabled.
 
 ### Build caches
 
-A run can restore a cache saved on its own branch or tag, or on main. A cache saved on a tag can never be restored by another run, so tag runs save none. The Intel Mac and Windows `package` jobs restore the Rust cache a rehearsal on main saved, so a release compiles only the workspace crates instead of every dependency. The Apple chip Mac keeps no cache: most of its time is the release link of the server and the app (about 11 and 7 minutes), which no cache saves. Linux keeps none either: built from nothing it still finishes before the Macs. The release gates job and CI's Ubuntu job share a cache of the downloaded Linux packages.
+Intel Mac and Windows rehearsals cache Rust build outputs. Signed package jobs fetch locked Rust dependencies and compile from a fresh target directory. The release gates job and CI's Ubuntu job share a cache of downloaded Linux packages.
 
 | When the rehearsal on main runs | Why |
 |---|---|
@@ -156,13 +155,13 @@ A run can restore a cache saved on its own branch or tag, or on main. A cache sa
 | Every Monday at 13:30 UTC | GitHub deletes caches unused for 7 days. |
 | By hand, **Run workflow** on main | Whenever the cache is cold. |
 
-The cache is cold when a release's `Swatinem/rust-cache` step says "No cache found", or when it restores an older key (the dependencies changed since the last rehearsal). The release still works; it is just slower, because every dependency compiles again, which about doubles the Intel Mac and Windows jobs (warm, a rehearsal's Windows job takes about 12 minutes and its Intel Mac job about 19; a release adds Apple's signing on the Macs). To warm it, run the rehearsal on main (or push to main) and wait for it to finish before pushing the tag.
+A rehearsal builds every dependency when `Swatinem/rust-cache` reports a miss. Start a rehearsal on `main` to warm its cache.
 
 The repository has 10 GB of cache space. When it is full GitHub deletes the caches used longest ago, so the release caches can be pushed out by CI's.
 
 ### Mac checks
 
-On a tag push each Mac job checks its app three ways. The Apple Silicon job also checks the app unzipped from the hand-over zip with `ditto -x -k`.
+Each signed Mac release checks its app three ways. The Apple Silicon job also checks the app unzipped from the hand-over zip with `ditto -x -k`.
 
 | Command | Proves |
 |---|---|
@@ -172,11 +171,11 @@ On a tag push each Mac job checks its app three ways. The Apple Silicon job also
 
 ### Mac staging share
 
-`MAC_STAGING_PERCENTAGE` near the top of `release.yml` is the share of Electron Macs `latest-mac.yml` offers the new app to. On a tag push it is `100`, which writes no field, so every Electron Mac is offered it.
+`MAC_STAGING_PERCENTAGE` near the top of `release.yml` is the share of Electron Macs `latest-mac.yml` offers the new app to. Signed releases default to `100`, which offers it to every Electron Mac and omits the field from the feed.
 
 ### The verify job
 
-`verify` runs only on tag pushes, after `quality` and `feeds`. It checks out the tagged revision without keeping credentials and runs `scripts/verify-release.ts`. GitHub lists drafts only to tokens with push access, so the job has `contents: write`. Every call is a GET, and only the two steps that read the API see the token.
+`verify` runs after a signed release uploads its assets. It checks out the resolved commit without keeping credentials and runs `scripts/verify-release.ts`. GitHub lists drafts only to tokens with push access, so the job has `contents: write`. Every call is a GET, and only the two steps that read the API see the token.
 
 It finds the draft whose tag is `v<version>` or the bare `<version>`. No match, two matches or an already published match fail; a bare-version match passes with a warning to rename it.
 
@@ -221,7 +220,7 @@ Mac release binaries ship without symbols, so a panic in `logs/main.log` lists r
 
 ## Secrets
 
-Add these under the repository's **Settings → Secrets and variables → Actions**. The workflow gives each to the bundler under the name in the second column, only in the build step that needs it.
+Create `desktop-release` under the repository's **Settings → Environments**. Under deployment branches and tags, allow only the `main` branch. Store these signing credentials as secrets of that environment and remove any copies at repository or organization scope. The signing steps use the names in the second column.
 
 | Secret | Bundler reads it as | Value |
 |---|---|---|
@@ -235,7 +234,7 @@ Add these under the repository's **Settings → Secrets and variables → Action
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | its password |
 
 - The update key's public half is `plugins.updater.pubkey` in `crates/shell/tauri.conf.json`.
-- The bundler only warns and skips notarization when the Apple ID secrets are missing, so a tag push checks every secret is set before building.
+- The bundler only warns and skips notarization when the Apple ID secrets are missing, so the signed package job checks the keys before bundling.
 - GitHub's own `GITHUB_TOKEN` uploads to the draft. No other GitHub token is needed.
 - Never commit a certificate, key or password.
 
@@ -247,8 +246,8 @@ Add these under the repository's **Settings → Secrets and variables → Action
 4. Bump `package.json` and the lockfile to the release version.
 5. Add its notes to `src/shared/changelog.json`.
 6. Run `npm run check`.
-7. Push a matching `v...` tag.
-8. Wait for all four package jobs, the feeds job and the verify job. If one fails, fix the cause and rerun the workflow on the tag. The gate rejects leftover assets.
+7. Land the reviewed release commit on `main`, push its matching `v...` tag and start the Desktop release workflow on `main` with `release_tag` set.
+8. Wait for the package, upload and verify jobs. If a runner fails, rerun the same workflow so its resolved commit stays pinned. The gate rejects leftover assets.
 9. The owner reads the draft, adds anything the notes still need, and publishes it.
 10. Check the real update path from an installed older version.
 

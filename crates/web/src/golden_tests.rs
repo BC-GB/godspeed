@@ -1,11 +1,11 @@
-//! web_fetch against the answers recorded from the TypeScript (tests/golden/web.json, recorded from the Node server), served from tests/fixtures by a local server.
+//! web_fetch against the fixture outputs in tests/golden/web.json, adapted from the Node server.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gs_json::{Json, parse};
 
-use crate::fetch::extract;
+use crate::fetch::fetch_and_extract;
 use crate::test_server::{Route, serve};
 
 fn dir(name: &str) -> PathBuf {
@@ -41,13 +41,6 @@ fn route_from(spec: &Json) -> Route {
 		body,
 		content_length: spec["contentLength"].as_i64().map(|n| n as usize),
 	}
-}
-
-/// The reader service's requests carry the page address; the route is `/__jina` plus its path.
-fn route_key(path: &str) -> String {
-	let Some(rest) = path.strip_prefix("/__jina/") else { return path.to_owned() };
-	let after_scheme = rest.split_once("://").map_or(rest, |(_, r)| r);
-	format!("/__jina{}", after_scheme.find('/').map_or("", |i| &after_scheme[i..]))
 }
 
 /// Where htmd prints something other than Turndown, as (Turndown's text, htmd's text). The page
@@ -104,17 +97,17 @@ fn line_diff(want: &str, got: &str) -> String {
 }
 
 #[tokio::test]
-async fn web_fetch_matches_the_typescript() {
+async fn web_fetch_matches_the_expected_output() {
 	let manifest = parse(&read(dir("fixtures").join("routes.json"))).unwrap();
 	let routes: HashMap<String, Route> = manifest.as_obj().unwrap().iter().map(|(k, v)| (k.to_owned(), route_from(v))).collect();
-	let server = serve(move |path| routes.get(&route_key(path)).cloned()).await;
+	let server = serve(move |path| routes.get(path).cloned()).await;
 
 	let golden = parse(&read(dir("golden").join("web.json"))).unwrap();
 	let mut wrong = Vec::new();
 	for case in golden.as_arr().unwrap() {
 		let name = case["name"].as_str().unwrap();
 		let url = if name.starts_with('/') { format!("{}{name}", server.origin) } else { "http://127.0.0.1:1/".to_owned() };
-		let got = match extract(&url, &format!("{}/__jina/", server.origin)).await {
+		let got = match fetch_and_extract(&url).await {
 			Ok(text) => text,
 			Err(message) => format!("web_fetch failed for {url}: {message}"),
 		};

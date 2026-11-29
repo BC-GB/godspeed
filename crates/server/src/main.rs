@@ -23,8 +23,16 @@ use tower::Layer;
 /// until its turn ends).
 const FORCE_EXIT_MS: u64 = 2000;
 
+fn main() -> ExitCode {
+	if let Some(exit) = gs_pdf::worker::worker_main() {
+		return exit;
+	}
+	gs_pdf::worker::enable_isolation();
+	serve()
+}
+
 #[tokio::main]
-async fn main() -> ExitCode {
+async fn serve() -> ExitCode {
 	tasks::set_runtime();
 	if let Err(err) = clock::init_from_env() {
 		eprintln!("{err}");

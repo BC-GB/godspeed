@@ -55,6 +55,7 @@ The hooks are the files in `.githooks`. `npm install` points git at them for eve
 | A small grey label (`text-sm` or `text-xs` in a quiet ink) | `tests/repo/small-labels.test.ts` | `tests/repo/exceptions/small-labels.json` |
 | A broken screen layout | `npm run layout` (not part of `check`) | `scripts/layout-screens.mjs` |
 | A fresh fork checkout that cannot build and start isolated Study | The Isolated Study from a clean clone job in `.github/workflows/ci.yml` | `deploy/isolated/Godspeed.ps1` |
+| A desktop release that can sign an unverified revision or use a mutable build action | `tests/repo/release-security.test.ts` | `.github/workflows/release.yml` |
 | A list of exceptions that grew | `tests/repo/ratchet.test.ts` | `tests/repo/exceptions/` |
 
 ## Exceptions

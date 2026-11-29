@@ -19,6 +19,7 @@ pub mod space_shortcuts;
 mod start_lesson;
 mod deadlines;
 mod files;
+pub(crate) mod file_source;
 mod folder;
 mod kept_pages;
 mod lifecycle;

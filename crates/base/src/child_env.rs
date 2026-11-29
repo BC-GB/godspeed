@@ -50,6 +50,17 @@ pub fn start(command: &mut Command) -> std::io::Result<Child> {
 	}
 }
 
+/// Keeps a Windows child from opening a console window over the app.
+#[cfg(windows)]
+pub fn hide_window(command: &mut std::process::Command) {
+	use std::os::windows::process::CommandExt;
+	const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+	command.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+pub fn hide_window(_command: &mut std::process::Command) {}
+
 #[cfg(test)]
 mod tests {
 	use super::*;

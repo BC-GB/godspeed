@@ -8,7 +8,8 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
-use gs_base::config::{is_absolute, resolve};
+use gs_agent::fs_tools::protected::Protected;
+use gs_base::config::is_absolute;
 use gs_base::events::EventKind;
 use gs_base::locks::LockKey;
 use gs_base::tasks::detach;
@@ -17,11 +18,10 @@ use gs_core::spaces::file_state::{FileKind, FileStatus};
 use gs_core::spaces::lecture_transcript::transcript_for;
 use gs_core::spaces::linked_folder::folder_source;
 use gs_core::spaces::new_files::kinds_for_new_files;
-use gs_files::fingerprint::fingerprint_file;
-use gs_files::walk::{SkippedFiles, walk_linked_folder};
+use gs_files::walk::{SkippedFiles, walk_linked_folder_where};
 use gs_json::{Json, Obj, json};
 
-use super::space_card::space_file_path;
+use super::file_source::{FileSource, linked_root, select_linked_root};
 use super::vault_skip::vault_skip;
 use super::files::{drop_file, file_in, import_running, mutate_files, new_file_id};
 use super::pipeline::enqueue_file;
@@ -45,11 +45,22 @@ fn not_responding(err: &io::Error) -> bool {
 
 /// `${st.mtimeMs}:${st.size}`: a file's change signature.
 pub(super) fn stat_sig(file: &Path) -> io::Result<String> {
-	let meta = std::fs::metadata(file)?;
-	Ok(format!("{}:{}", gs_json::js_number(fsx::modified_ms(&meta)), meta.len()))
+	Ok(stat_sig_from(&std::fs::metadata(file)?))
+}
+
+pub(super) fn stat_sig_from(meta: &std::fs::Metadata) -> String {
+	format!("{}:{}", gs_json::js_number(fsx::modified_ms(meta)), meta.len())
 }
 
 pub fn link_folder(app: &Arc<App>, space_id: &str, folder: &str) -> SpaceOutcome<Json> {
+	save_link(app, space_id, folder, true)
+}
+
+pub(super) fn link_approved_folder(app: &Arc<App>, space_id: &str, folder: &str) -> SpaceOutcome<Json> {
+	save_link(app, space_id, folder, false)
+}
+
+fn save_link(app: &Arc<App>, space_id: &str, folder: &str, selected_by_learner: bool) -> SpaceOutcome<Json> {
 	let Some(record) = app.stores.spaces.get_space(space_id) else { return no_space() };
 	// The scan skips closed spaces, so a link here would add nothing.
 	if record["closed"].truthy() {
@@ -66,7 +77,16 @@ pub fn link_folder(app: &Arc<App>, space_id: &str, folder: &str) -> SpaceOutcome
 	}
 	// Linking another folder keeps the old folder's file entries: the scan drops the ones the new
 	// folder lacks, and a file at the same path with the same contents keeps its facts.
-	let resolved = resolve(Path::new(folder)).to_string_lossy().into_owned();
+	let checked = if selected_by_learner {
+		select_linked_root(&app.paths.home, &app.paths.data, Path::new(folder))
+	} else {
+		linked_root(&app.paths.home, &app.paths.data, Path::new(folder))
+	};
+	let resolved = match checked {
+		Err(err) if err.kind() == io::ErrorKind::PermissionDenied => return fail(403, "protected_folder", err.to_string()),
+		result => result.map_err(|err| SpaceFailure::thrown(err.to_string()))?,
+	};
+	let resolved = resolved.to_string_lossy();
 	app.stores.spaces.update_space(space_id, &json!({ "linkedFolder": resolved })).map_err(SpaceFailure::thrown)?;
 	scan_linked_folder(app, space_id, true);
 	app.stores.spaces.get_space(space_id).ok_or_else(|| SpaceFailure::thrown("the space went away"))
@@ -149,12 +169,15 @@ pub fn scan_linked_folder(app: &Arc<App>, space_id: &str, linking: bool) {
 	}
 	let Some(root) = app.stores.spaces.get_space(space_id).and_then(|record| scanned_folder(&record).map(str::to_owned)) else { return };
 	let root = root.as_str();
-	let walked = std::fs::metadata(root).and_then(|meta| {
-		if !meta.is_dir() {
-			return Err(io::Error::other("not a folder"));
+	let guard = Protected::new(&app.paths.home, &app.paths.data);
+	let walked = match linked_root(&app.paths.home, &app.paths.data, Path::new(root)) {
+		Ok(actual) => walk_linked_folder_where(&actual, &app.spaces.text_checks, &vault_skip(app, &actual), |path| !guard.hides(path)),
+		Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+			set_folder_status(app, space_id, Some("reselect"), None);
+			return;
 		}
-		walk_linked_folder(Path::new(root), &app.spaces.text_checks, &vault_skip(app, Path::new(root)))
-	});
+		Err(err) => Err(err),
+	};
 	let walk = match walked {
 		Ok(walk) => walk,
 		Err(err) => {
@@ -367,21 +390,17 @@ async fn triage_files(app: Arc<App>, space_id: String, added_ids: Vec<String>, g
 	for id in &added_ids {
 		let Some(record) = cache.get(app, space_id) else { continue };
 		let Some(file) = file_in(record, id).cloned() else { continue };
-		let Some(abs) = space_file_path(app, record, &file) else { continue };
 		// A covered recording is never read (on Google Drive that would download the video).
 		if transcript_for(&file, record["files"].items()).is_some() {
 			fresh.push(file);
 			continue;
 		}
-		let Ok(sig) = stat_sig(Path::new(&abs)) else {
-			fresh.push(file);
-			continue;
-		};
 		// Unreadable (a Drive file that is online-only while offline): the queue marks it failed, with Retry.
-		let Ok(fp) = fingerprint_file(Path::new(&abs)).await else {
+		let Ok(FileSource::Linked(source)) = FileSource::open(app, record, &file).await else {
 			fresh.push(file);
 			continue;
 		};
+		let (sig, fp) = (&source.stat_sig, source.fingerprint());
 		let matched = cache.get(app, space_id).and_then(|r| {
 			r["files"].items().iter().find(|f| f["contentFp"].str_or_empty() == fp && (f["origin"].str_or_empty() == "copied" || unmatched.contains(f["id"].str_or_empty()))).cloned()
 		});
@@ -477,6 +496,7 @@ mod tests {
 		let folder = root.join("notes");
 		std::fs::create_dir_all(&folder).unwrap();
 		fsx::write_text_atomic(&folder.join("week1.md"), "# Week 1\n\nSets and functions.\n").unwrap();
+		let folder = std::fs::canonicalize(folder).map(fsx::without_long_prefix).unwrap();
 		let space = app.stores.spaces.create_space(&json!({ "name": "Algebra" })).unwrap();
 		let id = space["id"].as_str().unwrap().to_owned();
 		app.stores.spaces.update_space(&id, &json!({ "linkedFolder": folder.to_string_lossy() })).unwrap();
@@ -509,6 +529,7 @@ mod tests {
 		write("CSE 21/Sorting.md", "---\ngodspeed: tpc_1\n---\nSorting.\n");
 		write("Mine.md", "---\ngodspeed: keep\n---\nMy note.\n");
 		write("Loose.md", "# Loose\n\nA plain note.\n");
+		let folder = std::fs::canonicalize(folder).map(fsx::without_long_prefix).unwrap();
 		let space = app.stores.spaces.create_space(&json!({ "name": "Algebra" })).unwrap();
 		let id = space["id"].as_str().unwrap().to_owned();
 		app.stores.spaces.update_space(&id, &json!({ "linkedFolder": folder.to_string_lossy() })).unwrap();

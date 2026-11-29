@@ -1907,6 +1907,7 @@ dependencies = [
  "jiff",
  "parking_lot",
  "regress",
+ "rustix",
  "sha2",
  "tokio",
 ]
@@ -1978,6 +1979,7 @@ dependencies = [
  "gs-pdf",
  "image",
  "pdfium-render",
+ "rustix",
  "tokio",
 ]
 
@@ -2019,6 +2021,7 @@ dependencies = [
  "gs-core",
  "gs-engine",
  "gs-json",
+ "gs-pdf",
  "gs-runtime",
  "gs-services",
  "gs-shell-rpc",

@@ -195,9 +195,14 @@ pub async fn reading_document(app: &App, raw_path: &str) -> Result<Json, Reading
 	Ok(json!({ "kind": "text", "text": contents }))
 }
 
+/// Cache identity for a PDF read from its original path.
+pub(crate) fn pdf_path_version(path: &Path, mtime_ms: f64) -> String {
+	format!("{}:{mtime_ms}", path.display())
+}
+
 /// One page of a PDF at `absolute` as a PNG, cached by file version.
-pub(crate) async fn render_pdf_page(app: &App, absolute: &Path, mtime_ms: f64, page: i64) -> Result<Arc<Vec<u8>>, ReadingError> {
-	let key = format!("{}:{mtime_ms}:{page}", absolute.display());
+pub(crate) async fn render_pdf_page(app: &App, absolute: &Path, version: &str, page: i64) -> Result<Arc<Vec<u8>>, ReadingError> {
+	let key = format!("{version}:{page}");
 	if let Some((_, png)) = app.misc.pages.lock().iter().find(|(cached, _)| *cached == key) {
 		return Ok(png.clone());
 	}
@@ -214,9 +219,9 @@ pub(crate) async fn render_pdf_page(app: &App, absolute: &Path, mtime_ms: f64, p
 }
 
 /// The piece of one PDF page `view` asks for, as a PNG, cached by file version.
-pub(crate) async fn render_pdf_piece(app: &App, absolute: &Path, mtime_ms: f64, page: i64, view: &PieceView) -> Result<Arc<Vec<u8>>, ReadingError> {
+pub(crate) async fn render_pdf_piece(app: &App, absolute: &Path, version: &str, page: i64, view: &PieceView) -> Result<Arc<Vec<u8>>, ReadingError> {
 	let PieceView { crop, width, ink } = view;
-	let key = format!("{}:{mtime_ms}:{page}:{:?}:{width}:{ink:?}", absolute.display(), [crop.left, crop.top, crop.right, crop.bottom]);
+	let key = format!("{version}:{page}:{:?}:{width}:{ink:?}", [crop.left, crop.top, crop.right, crop.bottom]);
 	if let Some(png) = app.misc.pieces.lock().get(&key) {
 		return Ok(png);
 	}
@@ -242,7 +247,8 @@ pub async fn reading_pdf_page(app: &App, raw_path: &str, page: i64) -> Result<Ar
 	if !is_pdf(&absolute) {
 		return Err(ReadingError::Refused(415, "Not a PDF"));
 	}
-	render_pdf_page(app, &absolute, mtime_ms, page).await
+	let version = pdf_path_version(&absolute, mtime_ms);
+	render_pdf_page(app, &absolute, &version, page).await
 }
 
 /// The digits as a number in `radix`, or None when there are none or one is not valid.

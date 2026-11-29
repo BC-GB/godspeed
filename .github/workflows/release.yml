@@ -1,55 +1,97 @@
 name: Desktop release
 
 on:
-  push:
-    tags: ["v*"]
-  # Manual and scheduled runs are rehearsals: no Apple signing, a throwaway updater key,
-  # artifacts only. They NEVER create, change or upload to a release.
-  # A rehearsal on main also saves the build caches that tag runs restore (docs/desktop-release.md).
+  # Scheduled runs and manual runs without a tag are rehearsals.
+  # A rehearsal on main keeps the rehearsal build caches warm (docs/desktop-release.md).
   # CI starts one on main when they are stale or missing; the weekly one keeps them
   # from expiring after 7 unused days.
   schedule:
     - cron: "30 13 * * 1"
   workflow_dispatch:
     inputs:
+      release_tag:
+        description: Existing version tag to release from main (leave blank for a rehearsal)
+        type: string
       staging_percentage:
         description: Share (0 to 100) of Electron Macs the hand-over feed offers this version to
-        default: "10"
+        type: string
 
 permissions:
   contents: read
 
-# Serialize separate runs for the same ref; never cancel an upload in flight.
+# Serialize each tag's release runs, and each branch's rehearsals.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.release_tag || github.ref }}
   cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
   TAURI_APP_PATH: crates/shell
+  NODE_VERSION: "26.13.0"
   # The share of Electron Macs that latest-mac.yml offers this version to. 100 writes no share,
   # so every Electron Mac is offered it (docs/desktop-release.md).
-  MAC_STAGING_PERCENTAGE: ${{ inputs.staging_percentage || '100' }}
+  MAC_STAGING_PERCENTAGE: ${{ inputs.staging_percentage || (github.event_name == 'workflow_dispatch' && !inputs.release_tag && '10' || '100') }}
 
 jobs:
-  quality:
+  source:
     if: github.repository != 'BC-GB/godspeed'
+    name: Resolve and check the release source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.ref.outputs.commit }}
+      tag: ${{ steps.ref.outputs.tag }}
+      tag_object: ${{ steps.ref.outputs.tag_object }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve the existing tag against main
+        id: ref
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          commit="$GITHUB_SHA"
+          tag_object=""
+          if [[ -n "$RELEASE_TAG" ]]; then
+            if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_REF" != refs/heads/main ]]; then
+              echo '::error::Run a signed release from the main branch.'
+              exit 1
+            fi
+            ref="refs/tags/$RELEASE_TAG"
+            if [[ "$RELEASE_TAG" != v[0-9]* ]] || ! git check-ref-format "$ref"; then
+              echo '::error::Choose an existing version tag.'
+              exit 1
+            fi
+            tag_object=$(git rev-parse --verify "$ref")
+            commit=$(git rev-parse --verify "$tag_object^{commit}")
+            if [[ "$commit" != "$GITHUB_SHA" ]]; then
+              echo '::error::The tag must name the exact main commit that started this workflow.'
+              exit 1
+            fi
+            version=$(git show "$commit:package.json" | jq -er '.version | select(type == "string")')
+            if [[ "$RELEASE_TAG" != "v$version" ]]; then
+              echo '::error::The release tag must match the tagged package.json version.'
+              exit 1
+            fi
+          fi
+          printf 'commit=%s\ntag=%s\ntag_object=%s\n' "$commit" "$RELEASE_TAG" "$tag_object" >> "$GITHUB_OUTPUT"
+
+  quality:
     name: Release gates
+    needs: source
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      # The whole history: the ratchet check compares the commit with origin/main.
-      - uses: actions/checkout@v7
+      # The ratchet check compares the commit with origin/main.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ needs.source.outputs.commit }}
           fetch-depth: 0
-      - name: Tag must match package.json
-        if: github.event_name == 'push'
-        run: |
-          version=$(node -p 'require("./package.json").version')
-          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
-            echo "::error::Release tag must equal v$version"
-            exit 1
-          fi
+          persist-credentials: false
       # The runner's Ubuntu mirror sometimes takes over 10 minutes to send these packages, so the
       # downloaded files are kept in the cache, one copy per runner image (shared with CI).
       - name: Runner image
@@ -57,7 +99,7 @@ jobs:
         run: echo "key=apt-$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
       - name: Restore the downloaded Linux packages
         id: apt
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/apt
           key: ${{ steps.image.outputs.key }}
@@ -69,35 +111,36 @@ jobs:
           sudo apt-get install -y -o Dir::Cache::Archives="$HOME/apt" -o APT::Sandbox::User=root \
             libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
           sudo chown -R "$USER" ~/apt
-      # A cache saved on a tag can never be restored by another run.
       - name: Save the downloaded Linux packages
-        if: steps.apt.outputs.cache-hit != 'true' && github.ref_type != 'tag'
-        uses: actions/cache/save@v6
+        if: steps.apt.outputs.cache-hit != 'true' && needs.source.outputs.tag == ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/apt
           key: ${{ steps.image.outputs.key }}
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
-          node-version: "26"
+          node-version: ${{ env.NODE_VERSION }}
           cache: npm
       - name: Rust toolchain (the version pinned in rust-toolchain.toml)
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+        run: |
+          rustup set auto-self-update disable
+          rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          save-if: ${{ github.ref_type != 'tag' }}
+          save-if: ${{ needs.source.outputs.tag == '' }}
       - run: cargo install cargo-machete --locked --version 0.9.2
       - run: npm ci
       # The search tests run the model, and on Linux load ONNX Runtime from .stage/.
       - run: node scripts/fetch-model.mjs
       - run: node scripts/fetch-onnxruntime.mjs
+      - run: node scripts/fetch-pdfium.mjs
       - run: npm run check
       - name: Skill tests (Python)
         run: python3 -B -m unittest discover -s tests/skills
 
-  # Speed: the draft and the four package jobs start right away, in parallel with the gates.
-  # A failed gate still blocks the release: verify needs quality, and only the owner publishes.
   draft:
-    if: github.repository != 'BC-GB/godspeed'
+    needs: [source, quality, checks]
+    if: needs.source.outputs.tag != ''
     name: Prepare one draft
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -105,20 +148,25 @@ jobs:
       contents: write
     steps:
       # Only the changelog: the release page shows the same notes as the app's "What's new".
-      - uses: actions/checkout@v7
-        if: github.event_name == 'push'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
           sparse-checkout: src/shared/changelog.json
           sparse-checkout-cone-mode: false
-      # This job succeeds without creating anything on manual rehearsals.
-      # Preparing once means the OS jobs never race to create the draft.
       - name: Create or reuse the tag's draft
-        if: github.event_name == 'push'
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          RELEASE_TAG: ${{ needs.source.outputs.tag }}
+          RELEASE_TAG_OBJECT: ${{ needs.source.outputs.tag_object }}
         with:
           script: |
             const {owner, repo} = context.repo;
-            const tag = context.ref.replace(/^refs\/tags\//, "");
+            const tag = process.env.RELEASE_TAG;
+            const {data: ref} = await github.rest.git.getRef({owner, repo, ref: `tags/${tag}`});
+            if (ref.object.sha !== process.env.RELEASE_TAG_OBJECT) {
+              throw new Error(`Tag ${tag} moved after the source check.`);
+            }
             const version = tag.slice(1);
             // A release needs notes: stop here when src/shared/changelog.json has none.
             const changelog = JSON.parse(require("fs").readFileSync("src/shared/changelog.json", "utf8"));
@@ -171,9 +219,8 @@ jobs:
 
   package:
     name: Package (${{ matrix.platform }})
-    needs: draft
-    permissions:
-      contents: write
+    needs: [source, quality, checks]
+    environment: ${{ needs.source.outputs.tag != '' && 'desktop-release' || 'desktop-rehearsal' }}
     strategy:
       fail-fast: false
       matrix:
@@ -198,7 +245,7 @@ jobs:
           # Built on the oldest Ubuntu the Linux app supports (glibc 2.35).
           - os: ubuntu-24.04
             platform: linux
-            container: ubuntu:22.04
+            container: &linux_image ubuntu:22.04@sha256:b682e31336cc8e0a73ed91ab32b7a95e32591c5ff09994490a20accf9b3600f9
             triple: x86_64-unknown-linux-gnu
             bundles: appimage,deb
             config: --config crates/shell/tauri.bundle.linux.conf.json
@@ -226,12 +273,13 @@ jobs:
       - name: Restore the downloaded Linux packages
         if: runner.os == 'Linux'
         id: debs-restore
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: /var/cache/debs
           key: ${{ steps.debs.outputs.key }}
           restore-keys: debs-jammy-
-      - name: Linux packages (Ubuntu 22.04 container)
+      - &linux_setup
+        name: Linux packages and Rust launcher (Ubuntu 22.04 container)
         if: runner.os == 'Linux'
         run: |
           # The image's own servers (archive.ubuntu.com) once stopped answering; this mirror still did.
@@ -243,48 +291,45 @@ jobs:
             libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
           # Packages the servers no longer offer leave the kept set.
           apt-get autoclean
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --profile minimal
+          installer_dir=$(mktemp -d)
+          trap 'rm -rf -- "$installer_dir"' EXIT
+          installer="$installer_dir/rustup-init"
+          curl --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --silent --show-error --location --output "$installer" \
+            https://static.rust-lang.org/rustup/archive/1.29.0/x86_64-unknown-linux-gnu/rustup-init
+          printf '%s  %s\n' 4acc9acc76d5079515b46346a485974457b5a79893cfb01112423c89aeb5aa10 "$installer" | sha256sum --check --strict
+          chmod 500 "$installer"
+          "$installer" -y --default-toolchain none --profile minimal --no-modify-path
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: Save the downloaded Linux packages
-        if: runner.os == 'Linux' && steps.debs-restore.outputs.cache-hit != 'true' && github.ref_type != 'tag'
-        uses: actions/cache/save@v6
+        if: runner.os == 'Linux' && steps.debs-restore.outputs.cache-hit != 'true' && needs.source.outputs.tag == ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: /var/cache/debs
           key: ${{ steps.debs.outputs.key }}
-      # The upload step needs gh, which the container does not have (GitHub's own apt repository).
-      - name: GitHub CLI (Ubuntu 22.04 container)
-        if: runner.os == 'Linux' && github.event_name == 'push'
-        run: |
-          mkdir -p -m 755 /etc/apt/keyrings
-          curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli-archive-keyring.gpg
-          chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
-          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list
-          apt-get update
-          apt-get install -y gh
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          node-version: "26"
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
           cache: npm
       - name: Select Xcode 26+ for actool (the Mac icon)
         if: runner.os == 'macOS'
-        uses: maxim-lobanov/setup-xcode@v1
+        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1
         with:
-          xcode-version: latest-stable
+          xcode-version: "26.6.0"
       - name: Rust toolchain (the version pinned in rust-toolchain.toml)
         run: |
+          rustup set auto-self-update disable
           rustup toolchain install
           rustup target add ${{ matrix.triple }}
-      # Tag runs restore what a rehearsal on main saved: a tag's own cache can never be restored
-      # by another run. Only the Intel Mac and Windows keep one. The Apple chip Mac spends its
-      # time linking, not on dependencies, and Linux built from nothing still finishes first, so
-      # they leave room in the repository's 10 GB.
-      - uses: Swatinem/rust-cache@v2
-        if: matrix.platform == 'mac-intel' || matrix.platform == 'windows'
+      # Signing builds compile from source. Only Intel Mac and Windows rehearsals need a Rust build cache.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: needs.source.outputs.tag == '' && (matrix.platform == 'mac-intel' || matrix.platform == 'windows')
         with:
           prefix-key: v1-rust
           key: release-${{ matrix.platform }}
-          save-if: ${{ github.ref_type != 'tag' }}
       - run: npm ci
       - run: node scripts/fetch-model.mjs
       - run: node scripts/fetch-pdfium.mjs
@@ -293,14 +338,18 @@ jobs:
       - if: runner.os == 'macOS'
         run: node scripts/compile-icon.mjs
       # The server and the app's binary, built side by side. The smoke runs before the bundler.
-      - run: node scripts/stage-app.mjs --app --config crates/shell/tauri.bundle.conf.json ${{ matrix.config }} --target ${{ matrix.triple }}
+      - name: Build the app from the locked dependencies
+        run: |
+          cargo fetch --locked --target ${{ matrix.triple }}
+          node scripts/stage-app.mjs --app --config crates/shell/tauri.bundle.conf.json ${{ matrix.config }} --target ${{ matrix.triple }}
+          git diff --exit-code -- Cargo.lock package-lock.json
       # Short checks get short limits, so a hung one fails in minutes, not at the job's 3 hours.
       - name: Smoke-test the release server
         timeout-minutes: 5
         run: node scripts/smoke-server.mjs
 
       - name: Check the signing secrets
-        if: github.event_name == 'push'
+        if: needs.source.outputs.tag != ''
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -320,7 +369,7 @@ jobs:
           done
 
       - name: Bundle, sign and notarize (macOS release)
-        if: github.event_name == 'push' && runner.os == 'macOS'
+        if: needs.source.outputs.tag != '' && runner.os == 'macOS'
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -336,7 +385,7 @@ jobs:
         run: |
           log="$RUNNER_TEMP/tauri-bundle.log"
           for try in 1 2 3; do
-            if npx tauri bundle --config crates/shell/tauri.bundle.conf.json ${{ matrix.config }} --target ${{ matrix.triple }} --bundles ${{ matrix.bundles }} 2>&1 | tee "$log"; then
+            if npx --no tauri bundle --config crates/shell/tauri.bundle.conf.json ${{ matrix.config }} --target ${{ matrix.triple }} --bundles ${{ matrix.bundles }} 2>&1 | tee "$log"; then
               exit 0
             fi
             if ! grep -qE 'A timestamp was expected but was not found|The timestamp service is not available|NSURLErrorDomain|HTTP status code: 5[0-9][0-9]' "$log"; then
@@ -351,19 +400,19 @@ jobs:
           echo "::error::Apple's timestamp or notary service did not answer in 3 tries: $(grep -m1 -E 'A timestamp was expected|The timestamp service|NSURLErrorDomain|HTTP status code: 5' "$log")"
           exit 1
       - name: Bundle (Windows and Linux release)
-        if: github.event_name == 'push' && runner.os != 'macOS'
+        if: needs.source.outputs.tag != '' && runner.os != 'macOS'
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npx tauri bundle --config crates/shell/tauri.bundle.conf.json ${{ matrix.config }} --target ${{ matrix.triple }} --bundles ${{ matrix.bundles }}
+        run: npx --no tauri bundle --config crates/shell/tauri.bundle.conf.json ${{ matrix.config }} --target ${{ matrix.triple }} --bundles ${{ matrix.bundles }}
       # A throwaway key still writes the .sig files, so the feeds job rehearses too. Without an
       # Apple identity the bundler signs nothing on the Mac.
       - name: Bundle (rehearsal, no Apple signing, throwaway updater key)
-        if: github.event_name != 'push'
+        if: needs.source.outputs.tag == ''
         run: |
-          npx tauri signer generate --ci -p "" -w "$RUNNER_TEMP/rehearsal.key"
+          npx --no tauri signer generate --ci -p "" -w "$RUNNER_TEMP/rehearsal.key"
           TAURI_SIGNING_PRIVATE_KEY="$RUNNER_TEMP/rehearsal.key" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="" \
-            npx tauri bundle --config crates/shell/tauri.bundle.conf.json ${{ matrix.config }} --target ${{ matrix.triple }} --bundles ${{ matrix.bundles }}
+            npx --no tauri bundle --config crates/shell/tauri.bundle.conf.json ${{ matrix.config }} --target ${{ matrix.triple }} --bundles ${{ matrix.bundles }}
 
       - run: node scripts/release-assets.mjs ${{ matrix.platform }}
 
@@ -387,7 +436,7 @@ jobs:
       # so the Tauri app must satisfy that exact text, in the bundle and in the zip Electron gets.
       # Only the Apple chip job has that zip.
       - name: Check the Mac signature, notarization and hand-over requirement
-        if: github.event_name == 'push' && runner.os == 'macOS'
+        if: needs.source.outputs.tag != '' && runner.os == 'macOS'
         timeout-minutes: 10
         run: |
           set -euo pipefail
@@ -426,7 +475,7 @@ jobs:
           done
 
       - name: Save the downloads and signatures
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: godspeed-${{ matrix.platform }}
           retention-days: 7
@@ -436,7 +485,7 @@ jobs:
       # Not a release asset: the verify job expects exactly the twelve downloads.
       - name: Save the symbols for reading crash logs
         if: matrix.platform != 'linux'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: symbols-${{ matrix.platform }}
           retention-days: 90
@@ -447,20 +496,9 @@ jobs:
             target/server/${{ matrix.triple }}/release/*.dSYM
             target/server/${{ matrix.triple }}/release/*.pdb
 
-      - name: Upload the downloads to the draft
-        if: github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        # The .sig files are not assets; their text goes into latest.json.
-        run: |
-          shopt -s extglob
-          gh release upload "$GITHUB_REF_NAME" dist/!(*.sig) --clobber -R "$GITHUB_REPOSITORY"
-
-  # Debug builds, so they run on their own runners beside the release builds instead of after them.
-  # A failure still blocks the release: verify needs this job.
   checks:
-    if: github.repository != 'BC-GB/godspeed'
     name: Release checks (${{ matrix.platform }})
+    needs: source
     strategy:
       fail-fast: false
       matrix:
@@ -473,7 +511,7 @@ jobs:
             platform: windows
           - os: ubuntu-24.04
             platform: linux
-            container: ubuntu:22.04
+            container: *linux_image
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container }}
     timeout-minutes: 60
@@ -490,37 +528,29 @@ jobs:
       - name: Restore the downloaded Linux packages
         if: runner.os == 'Linux'
         id: debs-restore
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: /var/cache/debs
           key: ${{ steps.debs.outputs.key }}
           restore-keys: debs-jammy-
-      - name: Linux packages (Ubuntu 22.04 container)
-        if: runner.os == 'Linux'
-        run: |
-          # The image's own servers (archive.ubuntu.com) once stopped answering; this mirror still did.
-          sed -i -E 's#http://(archive|security)\.ubuntu\.com#http://azure.archive.ubuntu.com#' /etc/apt/sources.list
-          printf 'Acquire::Retries "3";\nAcquire::http::Timeout "30";\nDir::Cache::Archives "/var/cache/debs";\n' > /etc/apt/apt.conf.d/80-godspeed
-          mkdir -p /var/cache/debs/partial
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates git python3 unzip xvfb xauth \
-            libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
-          # Packages the servers no longer offer leave the kept set.
-          apt-get autoclean
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --profile minimal
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - *linux_setup
       - name: Save the downloaded Linux packages
-        if: runner.os == 'Linux' && steps.debs-restore.outputs.cache-hit != 'true' && github.ref_type != 'tag'
-        uses: actions/cache/save@v6
+        if: runner.os == 'Linux' && steps.debs-restore.outputs.cache-hit != 'true' && needs.source.outputs.tag == ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: /var/cache/debs
           key: ${{ steps.debs.outputs.key }}
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          node-version: "26"
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
       - name: Rust toolchain (the version pinned in rust-toolchain.toml)
-        run: rustup toolchain install
+        run: |
+          rustup set auto-self-update disable
+          rustup toolchain install
       # No other job runs the search model on the ONNX Runtime that Intel Macs load.
       - name: Search tests on the Intel Mac's ONNX Runtime
         if: matrix.platform == 'mac-intel'
@@ -539,27 +569,28 @@ jobs:
 
   feeds:
     name: Write the update feeds
-    needs: package
+    needs: [source, package]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    permissions:
-      contents: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          node-version: "26"
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
           cache: npm
       - run: npm ci
       - name: Gather every package job's downloads
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: godspeed-*
           path: dist
           merge-multiple: true
       - run: node scripts/release-feeds.mjs dist --mac-staging "$MAC_STAGING_PERCENTAGE"
       - name: Save the feeds
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: godspeed-feeds
           retention-days: 7
@@ -567,11 +598,42 @@ jobs:
           path: |
             dist/latest.json
             dist/latest*.yml
-      - name: Upload the feeds to the draft
-        if: github.event_name == 'push'
+
+  upload:
+    name: Upload the downloads and feeds to the draft
+    needs: [source, draft, feeds]
+    if: needs.source.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: godspeed-*
+          path: dist
+          merge-multiple: true
+      - name: Upload the signed downloads and feeds
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "$GITHUB_REF_NAME" dist/latest.json dist/latest-mac.yml dist/latest.yml dist/latest-linux.yml --clobber -R "$GITHUB_REPOSITORY"
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.source.outputs.tag }}
+          RELEASE_TAG_OBJECT: ${{ needs.source.outputs.tag_object }}
+        run: |
+          set -euo pipefail
+          if [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq '.object.sha')" != "$RELEASE_TAG_OBJECT" ]]; then
+            echo '::error::The release tag moved after the source check.'
+            exit 1
+          fi
+          if [[ "$(gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft' -R "$GITHUB_REPOSITORY")" != true ]]; then
+            echo '::error::The release must still be a draft.'
+            exit 1
+          fi
+          assets=()
+          for file in dist/*; do
+            # The feed already contains the text of the signature files.
+            if [[ "$file" != *.sig ]]; then assets+=("$file"); fi
+          done
+          gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber -R "$GITHUB_REPOSITORY"
 
   # The last gate before a human publishes: fail the run unless the tag's single draft holds
   # exactly the twelve assets and the four feeds point at them at the package.json version.
@@ -579,23 +641,24 @@ jobs:
   # so there is no draft to verify and the job stays skipped.
   verify:
     name: Verify draft release
-    needs: [quality, checks, feeds]
-    if: github.event_name == 'push'
+    needs: [source, upload]
+    if: needs.source.outputs.tag != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # GitHub hides drafts from tokens without push access. The commands below stay GET-only;
     # only the two API-reading steps see this token.
     permissions:
       contents: write
+    env:
+      RELEASE_TAG: ${{ needs.source.outputs.tag }}
     steps:
-      # The tagged revision: verify exactly what was packaged.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.source.outputs.commit }}
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
-          node-version: "26"
+          node-version: ${{ env.NODE_VERSION }}
           cache: npm
       - run: npm ci
       - name: List every release, drafts included
@@ -605,7 +668,7 @@ jobs:
         run: gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
       - name: Select the tag's single draft
         # Machine JSON on stdout (release id + asset ids); warnings on stderr.
-        run: npx tsx scripts/verify-release.ts select "$RUNNER_TEMP/releases.json" --tag "$GITHUB_REF_NAME" > "$RUNNER_TEMP/draft.json"
+        run: npx --no tsx scripts/verify-release.ts select "$RUNNER_TEMP/releases.json" --tag "$RELEASE_TAG" > "$RUNNER_TEMP/draft.json"
       - name: Download the four update feeds
         env:
           GH_TOKEN: ${{ github.token }}
@@ -624,4 +687,4 @@ jobs:
             echo "downloaded $name ($(wc -c < "$RUNNER_TEMP/feeds/$name") bytes)"
           done
       - name: Verify draft assets and update feeds
-        run: npx tsx scripts/verify-release.ts verify "$RUNNER_TEMP/releases.json" "$RUNNER_TEMP/feeds" --tag "$GITHUB_REF_NAME"
+        run: npx --no tsx scripts/verify-release.ts verify "$RUNNER_TEMP/releases.json" "$RUNNER_TEMP/feeds" --tag "$RELEASE_TAG"

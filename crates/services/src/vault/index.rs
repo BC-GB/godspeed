@@ -3,14 +3,16 @@
 //! rereads only files whose time or size changed.
 
 use std::collections::{HashMap, HashSet};
+use std::fs::{File, Metadata};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use gs_base::fsx;
+use gs_base::fsx::ConfinedDir;
 use gs_core::vault::frontmatter::{Doc, Owner};
 use gs_core::vault::note_keys::{SPACE_KEY, STANDING_KEY};
-use gs_files::walk::walk_markdown;
+use gs_files::text::read_opened_text;
+use gs_files::walk::walk_markdown_in;
 use gs_search::vault::{MAX_NOTE_CHARS, VaultEntry, VaultHit, VaultIndex, VaultOwner, first_chars};
 
 /// The most notes read; a bigger vault is read in folder order up to this many.
@@ -39,10 +41,8 @@ pub(crate) struct VaultReader {
 	index: Option<VaultIndex>,
 }
 
-fn read_note(root: &Path, rel: &str) -> io::Result<Note> {
-	let file = root.join(rel);
-	let meta = std::fs::metadata(&file)?;
-	let doc = Doc::parse(&fsx::read_text(&file)?);
+fn read_note(file: File, meta: &Metadata, rel: &str) -> io::Result<Note> {
+	let doc = Doc::parse(&read_opened_text(file).map_err(io::Error::other)?);
 	let name = rel.rsplit('/').next().unwrap_or(rel).trim_end_matches(".md").to_owned();
 	Ok(Note { modified: meta.modified().ok(), size: meta.len(), name, text: first_chars(doc.body.trim(), MAX_NOTE_CHARS), owner: doc.owner(), space: doc.scalar(SPACE_KEY), standing: doc.scalar(STANDING_KEY) })
 }
@@ -75,19 +75,18 @@ impl VaultReader {
 	/// Returns whether anything changed. A note that cannot be read is left out; Err only when the
 	/// vault folder itself cannot be read, and the old notes stay.
 	pub fn rescan(&mut self) -> io::Result<bool> {
-		let walk = walk_markdown(&self.root, MAX_VAULT_NOTES)?;
+		let root = ConfinedDir::open(&self.root)?;
+		let walk = walk_markdown_in(&root, MAX_VAULT_NOTES)?;
 		let mut changed = walk.capped != self.capped;
 		self.capped = walk.capped;
 		let mut next: HashMap<String, Note> = HashMap::with_capacity(walk.files.len());
 		for rel in walk.files {
-			let meta = std::fs::metadata(self.root.join(&rel)).ok();
-			let same = match (self.notes.get(&rel), &meta) {
-				(Some(old), Some(meta)) => old.size == meta.len() && old.modified == meta.modified().ok(),
-				_ => false,
-			};
+			let Ok(file) = root.open_file(Path::new(&rel)) else { continue };
+			let Ok(meta) = file.metadata() else { continue };
+			let same = self.notes.get(&rel).is_some_and(|old| old.size == meta.len() && old.modified == meta.modified().ok());
 			if same && let Some(note) = self.notes.remove(&rel) {
 				next.insert(rel, note);
-			} else if let Ok(note) = read_note(&self.root, &rel) {
+			} else if let Ok(note) = read_note(file, &meta, &rel) {
 				changed = true;
 				next.insert(rel, note);
 			}
@@ -103,7 +102,11 @@ impl VaultReader {
 
 	/// Rereads one file after godspeed wrote it, so the next search and key lookup see it.
 	pub fn reread(&mut self, rel: &str) {
-		match read_note(&self.root, rel) {
+		match ConfinedDir::open(&self.root).and_then(|root| {
+			let file = root.open_file(Path::new(rel))?;
+			let meta = file.metadata()?;
+			read_note(file, &meta, rel)
+		}) {
 			Ok(note) => self.notes.insert(rel.to_owned(), note),
 			Err(_) => self.notes.remove(rel),
 		};
@@ -161,6 +164,8 @@ impl VaultReader {
 mod tests {
 	use std::fs;
 
+	use gs_base::fsx;
+
 	use super::*;
 
 	pub struct Vault(pub PathBuf);
@@ -169,7 +174,7 @@ mod tests {
 		pub fn new() -> Vault {
 			let dir = std::env::temp_dir().join(format!("gs-vault-reader-{}", gs_base::ids::uuid()));
 			fs::create_dir_all(&dir).unwrap();
-			Vault(dir)
+			Vault(fs::canonicalize(dir).map(fsx::without_long_prefix).unwrap())
 		}
 
 		pub fn write(&self, rel: &str, text: &str) {

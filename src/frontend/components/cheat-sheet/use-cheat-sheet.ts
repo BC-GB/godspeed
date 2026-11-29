@@ -57,10 +57,10 @@ export async function showSheetPdf(spaceId: string, deadlineId: string, n: numbe
 	return null;
 }
 
-/** What Make it again asks for a sheet an older godspeed made. */
-const REMAKE = "Make my cheat sheet again from what I asked before.";
+/** What Draft it again asks for a sheet an older godspeed made. */
+const REMAKE = "Draft my cheat sheet again from what I asked before.";
 
-/** Make it again: resolves to the error line, or null once it started. */
+/** Draft it again: resolves to the error line, or null once it started. */
 export async function remakeSheet(spaceId: string, deadlineId: string): Promise<string | null> {
 	return (await send(sheetApiPath(spaceId, deadlineId), jsonInit("POST", { action: "ask", text: REMAKE }))).error;
 }

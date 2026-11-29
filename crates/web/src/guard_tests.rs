@@ -1,27 +1,28 @@
-//! The address guard: which addresses pass, and that a redirect or the reader service cannot get
-//! around it. Nothing here leaves this computer: refused addresses are never connected to.
+//! The address guard, including its effect on host resolution and redirects.
 
 use std::net::IpAddr;
 
 use reqwest::Url;
 use reqwest::dns::Resolve;
 
-use super::{PublicOnly, REFUSED, check, is_private_or_local, was_refused};
-use crate::fetch::extract;
+use super::{PublicOnly, REFUSED, check, is_non_global, was_refused};
+use crate::fetch::fetch_and_extract;
 use crate::test_server::{Route, serve};
 
 #[test]
-fn private_and_local_addresses_are_told_apart_from_public_ones() {
+fn non_global_addresses_are_told_apart_from_public_ones() {
 	let refused = [
-		"127.0.0.1", "127.8.9.10", "10.0.0.1", "172.16.0.1", "172.31.255.255", "192.168.1.1", "169.254.169.254", "0.0.0.0", "0.1.2.3",
-		"::1", "::", "fe80::1", "febf::1", "fc00::1", "fd12:3456::1", "::ffff:127.0.0.1", "::ffff:192.168.0.1", "::ffff:169.254.169.254",
+		"0.1.2.3", "10.0.0.1", "100.64.0.1", "100.127.255.255", "127.8.9.10", "169.254.1.1", "172.16.0.1", "172.31.255.255",
+		"192.0.0.1", "192.0.2.1", "192.88.99.1", "192.168.1.1", "198.18.0.1", "198.51.100.1", "203.0.113.1", "224.0.0.1", "255.255.255.255",
+		"::", "::1", "::ffff:100.64.0.1", "::ffff:127.0.0.1", "64:ff9b::808:808", "2001::1", "2001:db8::1", "2002::1",
+		"3fff::1", "fc00::1", "fd12:3456::1", "fe80::1", "fec0::1", "ff00::1",
 	];
-	let allowed = ["8.8.8.8", "1.1.1.1", "172.15.0.1", "172.32.0.1", "192.169.0.1", "169.255.0.1", "100.64.0.1", "2606:4700::1111", "fec0::1", "::ffff:8.8.8.8"];
+	let allowed = ["8.8.8.8", "1.1.1.1", "100.63.255.255", "100.128.0.1", "172.15.0.1", "172.32.0.1", "192.169.0.1", "169.255.0.1", "2606:4700::1111", "::ffff:8.8.8.8"];
 	for ip in refused {
-		assert!(is_private_or_local(ip.parse::<IpAddr>().unwrap()), "{ip} should be refused");
+		assert!(is_non_global(ip.parse::<IpAddr>().unwrap()), "{ip} should be refused");
 	}
 	for ip in allowed {
-		assert!(!is_private_or_local(ip.parse::<IpAddr>().unwrap()), "{ip} should be allowed");
+		assert!(!is_non_global(ip.parse::<IpAddr>().unwrap()), "{ip} should be allowed");
 	}
 }
 
@@ -33,6 +34,8 @@ fn addresses_are_checked_as_written() {
 		"http://localhost./",
 		"http://app.localhost/",
 		"http://10.0.0.1/",
+		"http://100.64.0.1/",
+		"https://user@example.com/",
 		"http://[::1]:3000/",
 		"http://[fd00::1]/",
 		"http://[::ffff:7f00:2]/",
@@ -75,19 +78,10 @@ async fn a_redirect_to_a_local_address_is_refused() {
 	})
 	.await;
 	for path in ["/loopback", "/name", "/lan"] {
-		assert_eq!(extract(&format!("{}{path}", server.origin), "http://127.0.0.1:1/").await.unwrap_err(), REFUSED, "{path}");
+		assert_eq!(fetch_and_extract(&format!("{}{path}", server.origin)).await.unwrap_err(), REFUSED, "{path}");
 	}
 	// reqwest refuses a redirect off http(s) by itself.
-	assert!(extract(&format!("{}/file", server.origin), "http://127.0.0.1:1/").await.is_err());
-}
-
-#[tokio::test]
-async fn a_refused_address_never_reaches_the_reader_service() {
-	let server = serve(|_| Some(Route::ok("text/markdown", b"Markdown Content: anything"))).await;
-	let reader = format!("{}/__jina/", server.origin);
-	assert_eq!(extract("http://10.0.0.1/app", &reader).await.unwrap_err(), REFUSED);
-	assert_eq!(extract("http://localhost:9/app", &reader).await.unwrap_err(), REFUSED);
-	assert!(server.requests().is_empty());
+	assert!(fetch_and_extract(&format!("{}/file", server.origin)).await.is_err());
 }
 
 #[tokio::test]

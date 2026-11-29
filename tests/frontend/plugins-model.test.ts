@@ -37,7 +37,7 @@ describe("the facts godspeed writes from a manifest", () => {
 	});
 });
 
-const LISTED: ListedPlugin = { id: "quiz", repo: "ann/quiz", tag: "v1.0.0", name: "Quiz", description: "Five quick questions", space: { label: "Quiz" }, network: [], uses: [] };
+const LISTED: ListedPlugin = { id: "quiz", repo: "ann/quiz", tag: "v1.0.0", commit: "0123456789abcdef0123456789abcdef01234567", name: "Quiz", description: "Five quick questions", space: { label: "Quiz" }, network: [], uses: [] };
 const installed = (over: Partial<Extract<InstalledPlugin, { manifest: unknown }>>): InstalledPlugin => ({ id: "quiz", folder: "/p/quiz", enabled: true, values: {}, manifest: manifest({ id: "quiz" }), ...over });
 
 describe("adding from godspeed's list", () => {
@@ -54,13 +54,16 @@ describe("adding from godspeed's list", () => {
 		assert.equal(addAction(0, false), null);
 	});
 
-	it("Update shows only for a plugin from the list whose listed repo, tag or folder moved", () => {
-		const from = (tag: string, repo = "ann/quiz") => installed({ source: { repo, tag } });
+	it("Update shows only for a listed plugin whose source differs from the reviewed release", () => {
+		const from = (tag: string, repo = "ann/quiz") => installed({ source: { repo, tag, commit: LISTED.commit } });
 		assert.equal(updateFor(from("v0.9.0"), [LISTED]), LISTED);
 		assert.equal(updateFor(from("v1.0.0", "old/quiz"), [LISTED]), LISTED);
 		const inFolder = { ...LISTED, path: "quiz" };
 		assert.equal(updateFor(from("v1.0.0"), [inFolder]), inFolder, "the list moved it into a folder");
-		assert.equal(updateFor(installed({ source: { repo: "ann/quiz", tag: "v1.0.0", path: "quiz" } }), [inFolder]), null);
+		assert.equal(updateFor(installed({ source: { repo: "ann/quiz", tag: "v1.0.0", commit: LISTED.commit, path: "quiz" } }), [inFolder]), null);
+		assert.equal(updateFor(installed({ source: { repo: "ann/quiz", tag: "v1.0.0" } }), [LISTED]), LISTED, "a legacy install can update to the pinned release");
+		const newCommit = { ...LISTED, commit: "1234567890abcdef1234567890abcdef12345678" };
+		assert.equal(updateFor(from("v1.0.0"), [newCommit]), newCommit);
 		assert.equal(updateFor(from("v1.0.0"), [LISTED]), null);
 		assert.equal(updateFor(installed({}), [LISTED]), null, "added from a folder");
 		assert.equal(updateFor(from("v0.9.0"), []), null, "no longer listed");

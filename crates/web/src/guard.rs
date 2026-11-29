@@ -23,21 +23,36 @@ impl fmt::Display for Refused {
 
 impl Error for Refused {}
 
-/// Loopback, the private ranges, link-local, unique-local and "this network" addresses, also
-/// when an IPv6 address carries an IPv4 one.
-pub(crate) fn is_private_or_local(ip: IpAddr) -> bool {
+/// Reject non-global and special-purpose addresses, including IPv4 carried in IPv6.
+fn is_non_global(ip: IpAddr) -> bool {
 	match ip {
-		IpAddr::V4(v4) => v4.octets()[0] == 0 || v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+		IpAddr::V4(v4) => matches!(v4.octets(),
+			[0 | 10 | 127 | 224..=255, ..]
+				| [100, 64..=127, ..]
+				| [169, 254, ..]
+				| [172, 16..=31, ..]
+				| [192, 0, 0 | 2, _]
+				| [192, 88, 99, _]
+				| [192, 168, ..]
+				| [198, 18 | 19, ..]
+				| [198, 51, 100, _]
+				| [203, 0, 113, _]
+		),
 		IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-			Some(v4) => is_private_or_local(IpAddr::V4(v4)),
-			None => v6.is_unspecified() || v6.is_loopback() || v6.is_unicast_link_local() || v6.is_unique_local(),
+			Some(v4) => is_non_global(IpAddr::V4(v4)),
+			None => {
+				let [first, second, ..] = v6.segments();
+				// Only 2000::/3 global unicast, excluding special-purpose, transition and documentation ranges.
+				!(0x2000..=0x3fff).contains(&first)
+					|| matches!((first, second), (0x2001, 0..=0x01ff | 0x0db8) | (0x2002, _) | (0x3fff, 0..=0x0fff))
+			}
 		},
 	}
 }
 
-/// Ok when `url` may be asked for as written: http(s), not localhost, not a private address.
+/// Check that `url` is a public HTTP(S) address without embedded credentials.
 pub(crate) fn check(url: &Url) -> Result<(), Refused> {
-	if !matches!(url.scheme(), "http" | "https") {
+	if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {
 		return Err(Refused);
 	}
 	let host = url.host_str().unwrap_or_default().trim_end_matches('.').to_ascii_lowercase();
@@ -45,7 +60,7 @@ pub(crate) fn check(url: &Url) -> Result<(), Refused> {
 		return Err(Refused);
 	}
 	match host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>() {
-		Ok(ip) if is_private_or_local(ip) && !test_server(ip) => Err(Refused),
+		Ok(ip) if is_non_global(ip) && !test_server(ip) => Err(Refused),
 		_ => Ok(()),
 	}
 }
@@ -64,7 +79,7 @@ pub(crate) fn redirects(max: usize) -> Policy {
 	})
 }
 
-/// The system resolver, refusing a name when any address it gives is private or local, so a
+/// The system resolver, refusing a name when any address it gives is non-global, so a
 /// public-looking name cannot lead to this computer.
 pub(crate) struct PublicOnly;
 
@@ -73,7 +88,7 @@ impl Resolve for PublicOnly {
 		let host = name.as_str().to_owned();
 		Box::pin(async move {
 			let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
-			if addrs.iter().any(|addr| is_private_or_local(addr.ip())) {
+			if addrs.iter().any(|addr| is_non_global(addr.ip())) {
 				return Err(Box::new(Refused) as Box<dyn Error + Send + Sync>);
 			}
 			Ok(Box::new(addrs.into_iter()) as Addrs)

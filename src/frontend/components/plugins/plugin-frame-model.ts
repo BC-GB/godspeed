@@ -104,12 +104,12 @@ export interface HostCalls {
 	writeStored(key: string, value: unknown): Promise<HostAnswer>;
 	askAgent(prompt: string, schema: unknown): Promise<HostAnswer>;
 	readSpace(spaceId: string): Promise<HostAnswer>;
-	/** Opens a web link in the browser; false when godspeed won't. */
-	openLink(url: string): boolean;
+	/** Opens a link after the learner approves it in godspeed. */
+	openLink(url: string): Promise<boolean>;
 }
 
 interface BridgeOptions {
-	manifest: PluginManifest;
+	manifest: () => PluginManifest;
 	values: Record<string, SettingValue>;
 	/** The frame's window, the only sender heard. */
 	frame: () => unknown;
@@ -170,9 +170,19 @@ const text = (params: Params, key: string): string => {
 	return value;
 };
 
+/** The browser may open only the same HTTPS destinations the plugin declares for network access. */
+export function pluginLink(raw: string, network: readonly string[]): string | null {
+	try {
+		const url = new URL(raw);
+		return url.protocol === "https:" && !url.port && !url.username && !url.password && network.includes(url.hostname) ? url.href : null;
+	} catch {
+		return null;
+	}
+}
+
 /** Listens to one plugin frame; `receive` takes each message event's source and data. */
 export function createBridge(options: BridgeOptions) {
-	const { manifest, calls } = options;
+	const { calls } = options;
 	let initialized = false;
 	// The page may hear of changes once it said it is initialized.
 	let ready = false;
@@ -232,7 +242,7 @@ export function createBridge(options: BridgeOptions) {
 		return {
 			protocolVersion: PROTOCOL_VERSION,
 			hostInfo: { name: "godspeed", version: process.env.LH_VERSION ?? "0" },
-			hostCapabilities: { openLinks: {}, serverTools: {} },
+			hostCapabilities: { ...(options.manifest().network.length ? { openLinks: {} } : {}), serverTools: {} },
 			hostContext: {
 				theme: look.theme,
 				styles: look.fonts ? { variables: look.variables, css: { fonts: look.fonts } } : { variables: look.variables },
@@ -255,10 +265,11 @@ export function createBridge(options: BridgeOptions) {
 			return initializeResult();
 		}
 		if (!initialized) throw new RpcError(INVALID_REQUEST, "Send ui/initialize first.");
+		const manifest = options.manifest();
 		if (method === "ui/open-link") {
-			const url = text(params, "url");
-			if (!/^https?:\/\//i.test(url) || !URL.canParse(url)) throw new RpcError(INVALID_PARAMS, "godspeed opens http and https links only.");
-			if (!calls.openLink(url)) throw new RpcError(HOST_REFUSED, "godspeed opens a link only after a click in the plugin.");
+			const url = pluginLink(text(params, "url"), manifest.network);
+			if (!url) throw new RpcError(INVALID_PARAMS, "Use an HTTPS link to a host in the plugin's network list.");
+			if (!ready || !(await calls.openLink(url))) throw new RpcError(HOST_REFUSED, "Opening the link was not approved.");
 			return {};
 		}
 		if (method === "tools/call") {

@@ -24,7 +24,7 @@ pub use super::sheet_request::{cheat_sheet_request_text, mistake_counts, sheet_m
 /// replies, 2 was the HTML sheet, 1 the fixed-option block sheet).
 pub const CHEAT_SHEET_FORMAT: u32 = 4;
 /// Most pages a sheet has.
-pub const MAX_PAGES: usize = 4;
+const MAX_PAGES: usize = 4;
 /// Longest message to the agent, in characters.
 pub const PROMPT_MAX: usize = 2000;
 

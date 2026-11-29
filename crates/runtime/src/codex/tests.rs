@@ -4,7 +4,7 @@ use gs_core::spaces::agent_folder::FolderAgent;
 use gs_json::{Json, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use crate::event::{Ask, End, Part, ToolCall, ToolReply, Usage};
+use crate::event::{End, Part, ToolCall, ToolReply, Usage};
 use crate::session::{Runtime, Session};
 use crate::test_peer::{Peer, Seen, fixture, next, replay, runtime, seen_until_end, spec, text_reply};
 
@@ -17,7 +17,10 @@ async fn open(runtime: &Runtime, peers: &mut UnboundedReceiver<Peer>, resume: Op
 		assert_eq!(init["capabilities"], json!({ "experimentalApi": true, "requestAttestation": false }));
 		assert_eq!(peer.recv().await, json!({ "method": "initialized" }));
 		let method = if resume.is_some() { "thread/resume" } else { "thread/start" };
-		let params = peer.answer(method, json!({ "thread": { "id": resume.unwrap_or("thr_1") }, "model": "gpt-6-luna" })).await;
+		let request = peer.recv().await;
+		assert_eq!(request["method"].as_str(), Some(method));
+		let params = request["params"].clone();
+		peer.send(&json!({ "id": request["id"], "result": { "thread": { "id": resume.unwrap_or("thr_1") }, "model": "gpt-6-luna", "approvalPolicy": "never", "activePermissionProfile": { "id": params["permissions"] } } })).await;
 		(peer, params)
 	});
 	(session.unwrap(), peer, params)
@@ -40,21 +43,43 @@ async fn a_thread_starts_with_godspeeds_tools_and_without_what_codex_adds_by_def
 	let (runtime, mut peers) = runtime(FolderAgent::Codex);
 	let (session, mut peer, params) = open(&runtime, &mut peers, None).await;
 	assert_eq!(session.native_id(), "thr_1");
+	let profile = params["permissions"].as_str().unwrap();
+	assert!(profile.starts_with("godspeed-study-"));
 	assert_eq!(
 		params,
 		json!({
 			"cwd": "/work",
 			"model": "claude-sonnet-5-5",
-			"sandbox": "workspace-write",
-			"approvalPolicy": "on-request",
+			"permissions": profile,
+			"environments": [],
+			"approvalPolicy": "never",
 			"developerInstructions": "You are a tutor inside godspeed.",
-			"config": { "features.apps": false, "agents.enabled": false, "skills.include_instructions": false, "project_doc_max_bytes": 0 },
+			"config": {
+				"features.apps": false, "features.hooks": false, "features.shell_tool": false, "features.shell_snapshot": false,
+				"features.view_image": false, "features.plugins": false, "features.skill_mcp_dependency_install": false,
+				"features.request_permissions_tool": false, "agents.enabled": false, "skills.include_instructions": false,
+				"project_doc_max_bytes": 0,
+				"permissions": { (profile): { "filesystem": { ":minimal": "read" }, "network": { "enabled": false } } },
+			},
 			"dynamicTools": [{ "type": "function", "name": "quiz", "description": "Show the learner one quiz question.", "inputSchema": { "type": "object", "properties": { "question": { "type": "string" } }, "required": ["question"] } }],
 			"ephemeral": false,
 		})
 	);
 	let turn = send(&session, &mut peer, "turn_1").await;
-	assert_eq!(turn, json!({ "threadId": "thr_1", "input": [{ "type": "text", "text": "Explain what a derivative is.", "text_elements": [] }] }));
+	assert_eq!(turn, json!({ "threadId": "thr_1", "input": [{ "type": "text", "text": "Explain what a derivative is.", "text_elements": [] }], "environments": [] }));
+}
+
+#[tokio::test]
+async fn a_thread_without_the_verified_permission_profile_does_not_open() {
+	let (runtime, mut peers) = runtime(FolderAgent::Codex);
+	let (opened, _) = tokio::join!(runtime.open(spec(None)), async {
+		let mut peer = peers.recv().await.unwrap();
+		peer.answer("initialize", json!({})).await;
+		peer.recv().await;
+		peer.answer("thread/start", json!({ "thread": { "id": "old-runtime" }, "approvalPolicy": "never" })).await;
+		peer.answer("thread/unsubscribe", json!({})).await;
+	});
+	assert!(matches!(opened, Err(message) if message.contains("restricted Study permissions")));
 }
 
 #[tokio::test]
@@ -87,29 +112,15 @@ async fn a_recorded_lesson_turn_streams_its_reply_around_a_tool() {
 }
 
 #[tokio::test]
-async fn a_recorded_command_waits_for_the_learner_to_allow_it() {
+async fn a_native_command_cannot_escalate_through_an_approval() {
 	let (runtime, mut peers) = runtime(FolderAgent::Codex);
 	let (session, mut peer, _) = open(&runtime, &mut peers, None).await;
 	send(&session, &mut peer, "turn_2").await;
-	let (mut seen, answers) = replay(&mut peer, &session, &fixture("codex-approval.jsonl"), &text_reply("unused")).await;
-	seen.extend(seen_until_end(&session).await);
-	assert_eq!(answers, [json!({ "id": 0, "result": { "decision": "accept" } })]);
-	let command = "/bin/zsh -lc \"printf 'hello' > approval-test.txt\"";
-	assert_eq!(
-		seen,
-		[
-			Seen::Started,
-			Seen::Delta("I’ll create the file in the current folder with the requested single word.".into()),
-			Seen::Done("I’ll create the file in the current folder with the requested single word.".into()),
-			Seen::Own("commandExecution".into(), false),
-			Seen::Asked(Ask::Command { command: command.into(), cwd: "/work".into(), reason: None }),
-			Seen::Own("commandExecution".into(), true),
-			Seen::Delta("Done. Created `approval-test.txt` with the single word `hello`.".into()),
-			Seen::Done("Done. Created `approval-test.txt` with the single word `hello`.".into()),
-			Seen::Usage(Usage { input: 39836, cached: 39552, output: 19 }),
-			Seen::Ended(End::Completed),
-		]
-	);
+	let approval = fixture("codex-approval.jsonl").into_iter().find(|line| line.contains("item/commandExecution/requestApproval")).unwrap();
+	peer.send(&gs_json::parse(&approval).unwrap()).await;
+	assert_eq!(peer.recv().await, json!({ "id": 0, "result": { "decision": "decline" } }));
+	peer.send(&note("turn/completed", json!({ "threadId": "thr_1", "turn": { "id": "turn_2", "status": "completed" } }))).await;
+	assert_eq!(seen_until_end(&session).await, [Seen::Ended(End::Completed)]);
 }
 
 #[tokio::test]
@@ -212,15 +223,22 @@ async fn app_server_runs_through_the_learners_own_command_in_godspeeds_codex_fol
 	// A stand-in for the learner's launcher: it notes its arguments and Codex's folder, then
 	// answers the handshake and `thread/start` in turn.
 	let launcher = dir.join("launcher.sh");
-	let answers = [r#"{"id":1,"result":{}}"#, "", r#"{"id":2,"result":{"thread":{"id":"thr_9"}}}"#];
-	let replies = answers.iter().map(|answer| if answer.is_empty() { "read -r _\n".to_owned() } else { format!("read -r _; echo '{answer}'\n") }).collect::<String>();
-	gs_base::fsx::write_text_atomic(&launcher, &format!("printf '%s\\n' \"$@\" \"$CODEX_HOME\" > '{}'\n{replies}cat > /dev/null\n", seen.display())).unwrap();
+	let replies = r#"
+read -r _
+echo '{"id":1,"result":{}}'
+read -r _
+read -r request
+profile=$(printf '%s' "$request" | sed -n 's/.*"permissions":"\(godspeed-study-[^"]*\)".*/\1/p')
+printf '{"id":2,"result":{"thread":{"id":"thr_9"},"approvalPolicy":"never","activePermissionProfile":{"id":"%s"}}}\n' "$profile"
+cat > /dev/null
+"#;
+	gs_base::fsx::write_text_atomic(&launcher, &format!("printf '%s\n' \"$@\" \"$CODEX_HOME\" \"$PWD\" > '{}'\n{replies}", seen.display())).unwrap();
 	let env = std::sync::Arc::new(crate::process::AgentEnv::fixed(vec![("PATH".into(), "/usr/bin:/bin".into()), ("CODEX_HOME".into(), "/the/learners/own".into())]));
 	let runtime = Runtime::codex(env, home.clone(), Some(format!("sh '{}' launch codex --", launcher.display())));
 	let session = runtime.open(spec(None)).await.unwrap();
 	assert_eq!(session.native_id(), "thr_9");
 	let memories_off = "--disable\nmemories\n-c\nmemories.generate_memories=false\n-c\nmemories.use_memories=false";
-	assert_eq!(std::fs::read_to_string(&seen).unwrap(), format!("launch\ncodex\n--\napp-server\n{memories_off}\n{}\n", home.display()), "Codex's own memories are off");
+	assert_eq!(std::fs::read_to_string(&seen).unwrap(), format!("launch\ncodex\n--\napp-server\n{memories_off}\n-c\nproject_root_markers=[]\n-c\nfeatures.hooks=false\n{}\n{}\n", home.display(), home.join("runtime").display()), "Codex's own memories are off");
 	assert!(home.is_dir(), "godspeed's Codex folder is made before Codex starts");
 	std::fs::remove_dir_all(&dir).unwrap();
 }

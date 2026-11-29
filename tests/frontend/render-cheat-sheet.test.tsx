@@ -93,14 +93,14 @@ const view = (over: Partial<CheatSheetView> = {}): CheatSheetView => ({
 });
 
 describe("the studio's status", () => {
-	it("says an older sheet can't be shown, with one button to make it again", () => {
-		assert.match(renderToStaticMarkup(<OlderSheet onRemake={() => {}} />), /made by an older godspeed.*data-testid="cheat-sheet-remake"[^>]*>Make it again/);
+	it("says an older sheet can't be shown, with one button to draft it again", () => {
+		assert.match(renderToStaticMarkup(<OlderSheet onRemake={() => {}} />), /made by an older godspeed.*data-testid="cheat-sheet-remake"[^>]*>Draft it again/);
 	});
 
 	it("labels each version by what made it, and an empty chat by whether there is a sheet", () => {
 		assert.match(versionLabel(versions[1]!, true), /^Current, double sided, and a flowchart$/);
 		assert.match(versionLabel({ ...versions[1]!, fromFolder: true }, false), /^Nov 3, .*, From the working folder$/);
-		assert.match(emptyChatLine(false), /^Say which paper, one side or both, and what must be on it\./);
+		assert.match(emptyChatLine(false), /^Ask for a draft in chat\. Say which paper, one side or both, and what must be on it\./);
 		assert.match(emptyChatLine(true), /^Ask about the sheet, point at a part that confuses you/);
 	});
 
@@ -369,11 +369,12 @@ describe("the cheat sheet studio's place in the top bar", () => {
 	});
 
 	it("a request that waits or failed has its chat column before there is a sheet", async () => {
-		const asked = { ...newCheatSheet("ddl_1", "t"), messages: [{ id: "m1", role: "you" as const, text: "A4, both sides", at: "t" }] };
+		const asked = { ...newCheatSheet("ddl_1", "t"), folder: "Lab Algebra Midterm", messages: [{ id: "m1", role: "you" as const, text: "A4, both sides", at: "t" }] };
 		serveView(view({ sheet: asked, running: { messageId: "m1" } as CheatSheetView["running"] }));
 		const el = mount(studio());
 		await settle();
 		assert.ok(q(el, "cheat-sheet-empty") !== null && q(el, "cheat-sheet-panel") !== null);
 		assert.match(q(el, "sheet-thread")!.textContent ?? "", /A4, both sides/);
+		assert.match(q(el, "sheet-thread")!.textContent ?? "", /Save your PDF in cheat-sheets\/Lab Algebra Midterm inside your godspeed folder, then reopen this page to import it\./);
 	});
 });

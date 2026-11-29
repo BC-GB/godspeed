@@ -10,7 +10,7 @@ use crate::fetch::{USER_AGENT, is_pdf_url};
 use crate::http;
 
 /// PDFs run bigger than pages: arxiv papers are routinely 5 to 20 MB.
-const MAX_PDF_BYTES: u64 = 25 * 1024 * 1024;
+const MAX_PDF_BYTES: usize = 25 * 1024 * 1024;
 const TOO_LARGE: &str = "PDF too large (over 25 MB)";
 
 /// Downloads the PDF at `url` into `dir` under a name made from the address, and returns its
@@ -25,15 +25,9 @@ pub async fn download_pdf(url: &str, dir: &Path) -> Result<PathBuf, String> {
 		let kind = content_type.split(';').next().filter(|k| !k.is_empty()).unwrap_or("unknown");
 		return Err(format!("Not a PDF (content-type {kind})"));
 	}
-	if http::content_length(&response) > MAX_PDF_BYTES {
-		return Err(TOO_LARGE.to_owned());
-	}
-	let bytes = http::read_body(response).await?;
+	let bytes = http::read_body(response, MAX_PDF_BYTES, TOO_LARGE).await?;
 	if bytes.is_empty() {
 		return Err("Empty response".to_owned());
-	}
-	if bytes.len() as u64 > MAX_PDF_BYTES {
-		return Err(TOO_LARGE.to_owned());
 	}
 	let path = dir.join(pdf_file_name(url));
 	// writeFile does not make the folder; its open fails the way this check does.

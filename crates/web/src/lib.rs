@@ -1,11 +1,10 @@
-//! Web pages to markdown (Readability + Turndown, with the r.jina.ai fallback), PDF downloads,
+//! Web pages to markdown (Readability + Turndown), PDF downloads,
 //! Tavily search, and plugin zips and godspeed's plugin list from GitHub.
 
 pub mod download;
 pub mod fetch;
 mod guard;
 pub mod http;
-mod jina;
 mod markdown;
 pub mod plugin_list;
 pub mod tavily;

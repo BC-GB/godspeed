@@ -15,11 +15,13 @@ import React from "react";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { parseHTML } from "linkedom";
 import { MessageResponse } from "../../src/frontend/components/ai-elements/message.tsx";
 import { Reasoning, ReasoningTrigger } from "../../src/frontend/components/ai-elements/reasoning.tsx";
 import { QuestionDock } from "../../src/frontend/components/question-dock.tsx";
 import { ProbeDoneCard } from "../../src/frontend/components/artifacts/probe-done-card.tsx";
 import { DispatchCard } from "../../src/frontend/components/artifacts/dispatch-card.tsx";
+import { DemoOutputCard } from "../../src/frontend/components/artifacts/demo-card.tsx";
 import { JobsContext } from "../../src/frontend/components/jobs-context.ts";
 import { ChatActionsContext } from "../../src/frontend/components/chat-actions-context.ts";
 import type { JobRecord } from "../../src/shared/core/contracts.ts";
@@ -129,6 +131,22 @@ describe("DispatchCard — failed jobs", () => {
 });
 
 describe("render smoke tests", () => {
+	it("wraps an interactive demo in an offline, opaque frame without changing its HTML", () => {
+		const html = '<!doctype html><body><button title="Up &amp; down">Change</button><script>let value = 1;</script></body>';
+		const card = renderToStaticMarkup(<DemoOutputCard output={{ title: "Stepper", html }} />);
+		const frame = parseHTML(card).document.querySelector("iframe")!;
+		assert.equal(frame.getAttribute("sandbox"), "allow-scripts");
+		assert.equal(frame.getAttribute("referrerPolicy"), "no-referrer");
+		const wrapper = parseHTML(frame.getAttribute("srcDoc")!).document;
+		const policy = wrapper.querySelector('meta[http-equiv="Content-Security-Policy"]')!;
+		assert.match(policy.getAttribute("content")!, /default-src 'none'.*connect-src 'none'.*frame-src about:/);
+		const demo = wrapper.querySelector("iframe")!;
+		assert.equal(demo.getAttribute("sandbox"), "allow-scripts");
+		const content = demo.getAttribute("srcdoc")!;
+		assert.ok(content.startsWith(html.slice(0, -"</body>".length)));
+		assert.match(content, /demo-resize/);
+	});
+
 	it("QuizCard renders the question and its options", () => {
 		const html = renderDock({ toolName: "quiz", toolCallId: "q1", input: quizInput as never });
 		assert.match(html, /Which planet is closest to the sun\?/);
