@@ -66,7 +66,7 @@ function Get-StudyAccessMode {
     return $mode
 }
 
-$names = @('GODSPEED_LOCAL_ACCESS','GODSPEED_TEACHER_MODEL','LH_AUTH_IPV4','LH_API_IPV4','COMPOSE_DISABLE_ENV_FILE','COMPOSE_ENV_FILES') + @($imageVariables.Values)
+$names = @('GODSPEED_LOCAL_ACCESS','GODSPEED_TEACHER_MODEL','GODSPEED_PROVIDER_PLAN','LH_AUTH_IPV4','LH_API_IPV4','COMPOSE_DISABLE_ENV_FILE','COMPOSE_ENV_FILES') + @($imageVariables.Values)
 $previous = @{}
 foreach ($name in $names) { $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 
@@ -123,6 +123,7 @@ try {
         }
         $env:LH_AUTH_IPV4 = $AuthIPv4
         $env:LH_API_IPV4 = $ApiIPv4
+        if ($accessMode -eq 'Local') { $env:GODSPEED_PROVIDER_PLAN = '1' }
         $compose += @('--file', (Join-Path $PSScriptRoot 'compose.provider.yaml'))
         $services += @('egress')
     } else {

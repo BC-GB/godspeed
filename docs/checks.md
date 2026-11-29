@@ -59,6 +59,7 @@ The hooks are the files in `.githooks`. `npm install` points git at them for eve
 | Local Study cannot load or save learner settings, or those routes accept requests from other origins | `tests/repo/isolated-gateway.test.ts` | `deploy/isolated/browser/gateway.mjs` |
 | Local Teacher exposes more than account state and sign-in or accepts those requests from a shared origin | `tests/repo/isolated-gateway.test.ts` | `deploy/isolated/teacher-account.mjs`, `deploy/isolated/browser/gateway.mjs` |
 | The local tutor's readiness does not reach the Teacher panel | `tests/frontend/render-agent-card.test.tsx` | `src/frontend/components/agent-setup/agent-setup-context.tsx` |
+| The local broker accepts a tutor request without ChatGPT plan permission or patches an unknown subscription policy | `tests/repo/isolated-provider-plan.test.ts` | `deploy/isolated/provider-plan.mjs` |
 | A desktop release that can sign an unverified revision or use a mutable build action | `tests/repo/release-security.test.ts` | `.github/workflows/release.yml` |
 | A list of exceptions that grew | `tests/repo/ratchet.test.ts` | `tests/repo/exceptions/` |
 

@@ -22,7 +22,7 @@ An isolated package SHALL record its commit, source tree, build inputs, image id
 
 ### Requirement: Isolate host data and credentials
 
-Study SHALL start signed out with provider access disabled. Its services SHALL receive only approved environment values and role-specific storage. Study and tutor SHALL have no access to host home directories, browser profiles, the Docker socket, API keys or broker credentials. An explicitly enabled provider path SHALL use the broker, require the spending lock and avoid API-key fallback.
+Study SHALL start signed out with provider access disabled. Its services SHALL receive only approved environment values and role-specific storage. Study and tutor SHALL have no access to host home directories, browser profiles, the Docker socket, API keys or broker credentials. An explicitly enabled provider path SHALL use the broker, require ChatGPT plan consent and avoid API-key fallback. Local Study SHALL follow the provider's usage and credit controls. Key access SHALL require the local plan-only approval record.
 
 #### Scenario: The host has a signed-in browser or API keys
 

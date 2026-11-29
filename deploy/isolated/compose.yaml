@@ -86,6 +86,7 @@ services:
       LH_BROKER_UPSTREAM: subscription
       LH_BROKER_REQUEST_POLICY: subscription-direct
       LH_BROKER_SERVICE_TIER: default
+      GODSPEED_PROVIDER_PLAN: "${GODSPEED_PROVIDER_PLAN:-0}"
     volumes:
       - request:/broker
       - control:/control

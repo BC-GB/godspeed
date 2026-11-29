@@ -66,9 +66,13 @@ RUN --network=none mkdir /upstream \
  && tar -xzf /tmp/broker.tar.gz --strip-components=3 -C /upstream \
     learnharness-7198055676a37520e6fa266bcd8c0cc406c64b94/security/broker
 
+FROM broker-source AS godspeed-broker-source
+COPY deploy/isolated/provider-plan.mjs /setup/provider-plan.mjs
+RUN --network=none node /setup/provider-plan.mjs
+
 FROM node AS broker
 WORKDIR /broker-code
-COPY --from=broker-source /upstream/server.mjs /upstream/subscription.mjs /upstream/subscription-transport.mjs \
+COPY --from=godspeed-broker-source /upstream/server.mjs /upstream/subscription.mjs /upstream/subscription-transport.mjs \
     /upstream/egress.mjs /upstream/admin.mjs /upstream/view.mjs \
     /upstream/index.html /upstream/client.js /upstream/account.html /upstream/account.js /upstream/style.css ./
 RUN --network=none mkdir /broker /control /state /app-ipc /view-secret /subscription /policy /egress \
