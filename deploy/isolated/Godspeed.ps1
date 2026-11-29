@@ -2,6 +2,8 @@
 param(
     [ValidateSet('Build','Start','Stop','Status','StudyKey','OpenAccount','AccountKey','CloseAccount','AccountStatus','RecordAccountApproval')]
     [string] $Action = 'Start',
+    [ValidateSet('Key','Local')]
+    [string] $StudyAccess,
     [ValidatePattern('^[A-Za-z0-9._-]{1,120}$')]
     [string] $Model,
     [switch] $AccountSetup,
@@ -57,7 +59,7 @@ function Read-Key([string] $Service, [string] $Path) {
     return $key
 }
 
-$names = @('GODSPEED_TEACHER_MODEL','LH_AUTH_IPV4','LH_API_IPV4','COMPOSE_DISABLE_ENV_FILE','COMPOSE_ENV_FILES') + @($imageVariables.Values)
+$names = @('GODSPEED_LOCAL_ACCESS','GODSPEED_TEACHER_MODEL','LH_AUTH_IPV4','LH_API_IPV4','COMPOSE_DISABLE_ENV_FILE','COMPOSE_ENV_FILES') + @($imageVariables.Values)
 $previous = @{}
 foreach ($name in $names) { $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 
@@ -88,6 +90,20 @@ try {
         }
     }
 
+    $accessMode = $StudyAccess
+    if (-not $accessMode) {
+        $accessMode = & git -C $PSScriptRoot config --local --get godspeed.studyAccess
+        if ($LASTEXITCODE -eq 1) { $accessMode = 'Key' }
+        elseif ($LASTEXITCODE -ne 0 -or $accessMode -notin @('Key','Local')) { throw 'Choose Key or Local for Study access.' }
+    }
+    if ($accessMode -eq 'Local') {
+        $engineVersion = & $docker --context desktop-linux version --format '{{.Server.Version}}'
+        if ($LASTEXITCODE -ne 0 -or $engineVersion -notmatch '^(\d+)\.' -or [int] $Matches[1] -lt 28) {
+            throw 'Local Study access requires Docker Engine 28 or later for loopback-only publishing.'
+        }
+        $env:GODSPEED_LOCAL_ACCESS = '1'
+    }
+
     $services = @('view','broker')
     $disabled = @()
     if ($Model) { $services += @('tutor') } else { $disabled += @('tutor') }
@@ -111,7 +127,9 @@ try {
     if ($disabled.Count) { Invoke-Compose stop @disabled }
     Invoke-Compose run --rm --no-deps --remove-orphans prepare
     Invoke-Compose up --detach --wait --wait-timeout 55 --no-build --remove-orphans @services
-    Write-Output 'Open Godspeed at http://godspeed.localhost:3228/unlock. Unlock as user godspeed with the private key from -Action StudyKey.'
+    if ($StudyAccess) { Invoke-SourceGit config --local godspeed.studyAccess $accessMode }
+    if ($accessMode -eq 'Local') { Write-Output 'Open Godspeed at http://godspeed.localhost:3228 on this computer.' }
+    else { Write-Output 'Open Godspeed at http://godspeed.localhost:3228/unlock. Unlock as user godspeed with the private key from -Action StudyKey.' }
     if ($AccountSetup) { Write-Output 'Use -Action OpenAccount to open the separate account window and -Action AccountKey for its private access key.' }
 } finally {
     foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process') }

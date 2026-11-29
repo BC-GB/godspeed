@@ -132,6 +132,13 @@ jobs:
             http://godspeed.localhost:3228/pdfjs/pdf.worker.min.mjs)
           [[ "$worker_type" == 'text/javascript; charset=utf-8' ]]
 
+          launch -StudyAccess Local
+          launch
+          [[ "$(docker --context desktop-linux port godspeed-native-view-net-1 8080/tcp)" == '127.0.0.1:3228' ]]
+          page=$(curl --fail --silent --show-error --max-time 5 --resolve godspeed.localhost:3228:127.0.0.1 \
+            http://godspeed.localhost:3228/)
+          [[ "$page" == *'id="root"'* ]]
+
   desktop:
     name: Desktop (${{ matrix.platform }})
     needs: changes

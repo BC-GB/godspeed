@@ -5,4 +5,5 @@ gateway({
 	publicOrigin: process.env.GODSPEED_PUBLIC_ORIGIN,
 	socketPath: "/browser/http.sock",
 	keyFile: "/tmp/study-access-key",
+	localAccess: process.env.GODSPEED_LOCAL_ACCESS === "1",
 }).listen(8080, "0.0.0.0");

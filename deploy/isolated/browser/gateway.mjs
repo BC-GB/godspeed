@@ -48,11 +48,13 @@ async function readSmall(stream, limit) {
 	return Buffer.concat(chunks).toString("utf8");
 }
 
-export function gateway({ publicOrigin, keyFile, socketPath, now = Date.now }) {
+export function gateway({ publicOrigin, keyFile, socketPath, localAccess = false, now = Date.now }) {
 	const origin = new URL(publicOrigin);
 	const loopback = origin.hostname === "godspeed.localhost" || origin.hostname === "127.0.0.1";
 	if (origin.origin !== publicOrigin || (origin.protocol !== "https:" && (origin.protocol !== "http:" || !loopback))) throw new Error("Use an HTTPS origin or a loopback origin.");
-	if (!keyFile?.startsWith("/") || !socketPath.startsWith("/")) throw new Error("Configure a private access key file and a Unix socket.");
+	if (localAccess && (!loopback || origin.protocol !== "http:")) throw new Error("Local Study access requires an HTTP loopback origin.");
+	if (!socketPath?.startsWith("/")) throw new Error("Configure a private Unix socket.");
+	if (!localAccess && !keyFile?.startsWith("/")) throw new Error("Configure a private Study access key file.");
 	let expected;
 	let expiresAt;
 	let generation = 0;
@@ -82,8 +84,8 @@ export function gateway({ publicOrigin, keyFile, socketPath, now = Date.now }) {
 		clearTimeout(rotation);
 		rotation = setTimeout(rotateKey, lifetime).unref();
 	}
-	rotateKey();
-	const authenticated = (req) => now() < expiresAt && equal(req.headers.authorization ?? "", expected);
+	if (!localAccess) rotateKey();
+	const authenticated = (req) => localAccess || (now() < expiresAt && equal(req.headers.authorization ?? "", expected));
 	const server = createServer({ requestTimeout: 60_000, headersTimeout: 10_000, maxHeaderSize: 16 * 1024 }, async (req, res) => {
 		const reply = (status, text = "") => {
 			if (res.destroyed || res.writableEnded) return;
@@ -96,6 +98,7 @@ export function gateway({ publicOrigin, keyFile, socketPath, now = Date.now }) {
 		res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
 		res.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; frame-src 'self' blob: data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'");
 		if (req.headers.host !== origin.host || (req.headers.origin && req.headers.origin !== origin.origin)) return reply(403);
+		if (localAccess && ("forwarded" in req.headers || "x-forwarded-for" in req.headers || "x-forwarded-host" in req.headers)) return reply(403);
 		if (req.headers["sec-fetch-site"] && !["same-origin", "none"].includes(req.headers["sec-fetch-site"])) return reply(403);
 		if (!["GET", "HEAD"].includes(req.method) && req.headers.origin !== origin.origin) return reply(403);
 		const target = req.url ?? "";
@@ -104,13 +107,17 @@ export function gateway({ publicOrigin, keyFile, socketPath, now = Date.now }) {
 		const size = Number(req.headers["content-length"] ?? "0");
 		if (req.headers["transfer-encoding"] || !Number.isSafeInteger(size) || size < 0 || size > MAX_UPLOAD) return reply(413);
 		if (req.method === "GET" && path === "/unlock") {
+			if (localAccess) {
+				res.writeHead(303, { Location: "/" });
+				return res.end();
+			}
 			res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
 			const controls = authenticated(req)
 				? '<a href="/">Continue studying</a><form method="post" action="/lock"><button>Sign out</button></form>'
 				: '<a href="/">Unlock Study</a>';
 			return res.end(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Godspeed study access</title><main><h1>Godspeed study access</h1>${controls}</main>`);
 		}
-		if (req.method === "POST" && path === "/lock") {
+		if (!localAccess && req.method === "POST" && path === "/lock") {
 			if (!authenticated(req)) return reply(403);
 			rotateKey();
 			res.writeHead(303, { Location: "/unlock" });
@@ -123,7 +130,7 @@ export function gateway({ publicOrigin, keyFile, socketPath, now = Date.now }) {
 		}
 		if (active.size >= MAX_ACTIVE_REQUESTS || size > MAX_UPLOAD - activeBytes) return reply(503, "Study is busy. Try again.");
 		const session = generation;
-		const current = () => session === generation && now() < expiresAt;
+		const current = () => localAccess || (session === generation && now() < expiresAt);
 		const entry = { req, res, upstream: undefined, response: undefined };
 		active.add(entry);
 		activeBytes += size;

@@ -60,14 +60,16 @@ services:
     image: *view
     network_mode: service:view-net
     tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=4m"]
-    environment: {GODSPEED_PUBLIC_ORIGIN: "http://godspeed.localhost:3228"}
+    environment:
+      GODSPEED_PUBLIC_ORIGIN: "http://godspeed.localhost:3228"
+      GODSPEED_LOCAL_ACCESS: "${GODSPEED_LOCAL_ACCESS:-0}"
     depends_on:
       study: {condition: service_healthy}
       view-net: {condition: service_healthy}
     volumes:
       - browser:/browser:ro
     healthcheck:
-      test: [CMD, node, -e, "const host=new URL(process.env.GODSPEED_PUBLIC_ORIGIN).host; require('node:http').get({host:'127.0.0.1',port:8080,path:'/unlock',headers:{Host:host}},r=>process.exit(r.statusCode===200?0:1))"]
+      test: [CMD, node, -e, "const host=new URL(process.env.GODSPEED_PUBLIC_ORIGIN).host; const path=process.env.GODSPEED_LOCAL_ACCESS==='1'?'/api/boot':'/unlock'; require('node:http').get({host:'127.0.0.1',port:8080,path,headers:{Host:host}},r=>process.exit(r.statusCode===200?0:1))"]
       interval: 1s
       timeout: 2s
       retries: 8

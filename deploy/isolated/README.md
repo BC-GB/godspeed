@@ -14,6 +14,8 @@ Build uses the committed source and fetches pinned Linux build inputs, checksum-
 
 Open http://godspeed.localhost:3228/unlock and use `godspeed` and the Study key. The default start is signed out with provider access off. Import a copy of a course PDF to read it and work with citations and notes.
 
+For use on this computer, start with `-Action Start -StudyAccess Local` on Docker Engine 28 or later and open http://godspeed.localhost:3228 directly. The launcher saves that choice in the local checkout. Use `-Action Start -StudyAccess Key` to require the Study key again. Use key access when putting Study behind a proxy.
+
 Run the launcher with `-Action Stop` to stop Study and retain its course and notes volumes. To update, preserve a compatible backup, check out the reviewed replacement commit, and run Build and Start again.
 
 ## Verification scope
