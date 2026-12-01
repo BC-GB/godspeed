@@ -14,6 +14,8 @@ A rule that is only written down gets broken. A kind of mistake is stopped by a 
 
 The hooks are the files in `.githooks`. `npm install` points git at them for every worktree. In a checkout where it never ran, run `node scripts/install-hooks.mjs` once.
 
+Run the repository checks from a Git clone with `origin/main` and its history available. The source checks scan Git's tracked files, and the exception check compares commits with `origin/main`.
+
 ## Landing a change on main
 
 1. Rebase the branch on `origin/main`, so `main` can move to it without a merge commit.

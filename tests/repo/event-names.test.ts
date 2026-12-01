@@ -10,7 +10,7 @@ import { SERVER_EVENT_TYPES } from "../../src/shared/core/events.ts";
 const rust = readFileSync(new URL("../../crates/base/src/events.rs", import.meta.url), "utf-8");
 
 it("the TypeScript event names and the Rust EventKind names are the same set", () => {
-	const nameFn = /pub fn name\(self\)[^{]*\{([\s\S]*?)\n\t\}\n/.exec(rust)?.[1] ?? "";
+	const nameFn = /pub fn name\(self\)[^{]*\{([\s\S]*?)\r?\n\t\}\r?\n/.exec(rust)?.[1] ?? "";
 	const inRust = [...nameFn.matchAll(/EventKind::\w+ => "([a-z-]+)"/g)].map((m) => m[1]!);
 	assert.ok(inRust.length > 0, "found no names in EventKind::name()");
 	const inTs: string[] = [...SERVER_EVENT_TYPES];

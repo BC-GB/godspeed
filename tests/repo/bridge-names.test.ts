@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf-8");
+const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf-8").replaceAll("\r\n", "\n");
 const declared = read("../../src/frontend/components/desktop-env.tsx");
 const shim = read("../../crates/shell/src/shim.js");
 
