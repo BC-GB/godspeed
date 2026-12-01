@@ -18,6 +18,7 @@ const readApi = [
 	/^\/api\/spaces\/[\w-]+\/vault-notes$/,
 ];
 const deadlineUpdate = /^\/api\/spaces\/[\w-]+\/deadlines\/[\w-]+$/;
+const lessonDeletion = /^\/api\/chats\/[\w-]+\?mode=(?:preserve-graph|delete-nodes)$/;
 const settingsSection = /^\/api\/settings\/(agent|appearance|graph)$/;
 const promptSegment = /^\/api\/settings\/prompts\/(?:[\w-]+\/)?[\w.-]+\.md$/;
 const postApi = [
@@ -153,7 +154,8 @@ export function gateway({ publicOrigin, keyFile, socketPath, teacherSocket = "",
 		const teacherStatus = localAccess && target === "/api/agent/health" && ["GET", "POST"].includes(req.method);
 		const teacherLogin = onLaptop && target === "/api/agent/login" && req.method === "POST";
 		const teacher = teacherStatus || teacherLogin;
-		if (!teacher && !permitted(req.method, path, onLaptop)) return reply(404);
+		const deleteLesson = onLaptop && req.method === "DELETE" && size === 0 && lessonDeletion.test(target);
+		if (!teacher && !deleteLesson && !permitted(req.method, path, onLaptop)) return reply(404);
 		if (!authenticated(req)) {
 			res.setHeader("WWW-Authenticate", 'Basic realm="Godspeed Study"');
 			return reply(401, "Use the private Godspeed Study access key.");

@@ -102,6 +102,26 @@ test("local Study forwards its Settings controls to the server", socketTest, asy
 	assert.equal((await call("/api/plugins", local, "POST", "{}")).status, 404);
 });
 
+test("lesson deletion reaches Study only from the laptop with a valid mode", socketTest, async t => {
+	const { call } = await fixture(t, loopbackOrigin, true, undefined, { tailnetOrigin, tailnetLogin });
+	const local = { origin: loopbackOrigin };
+	const lesson = "/api/chats/chat_example";
+	for (const mode of ["preserve-graph", "delete-nodes"]) {
+		const target = `${lesson}?mode=${mode}`;
+		const allowed = await call(target, local, "DELETE");
+		assert.equal(allowed.status, 200);
+		assert.equal(allowed.body, target);
+		assert.equal((await call(target, { ...serveHeaders, origin: tailnetOrigin }, "DELETE")).status, 404);
+	}
+	const target = `${lesson}?mode=preserve-graph`;
+	assert.equal((await call(target, {}, "DELETE")).status, 403);
+	assert.equal((await call(target, { origin: sharedOrigin }, "DELETE")).status, 403);
+	assert.equal((await call(target, local, "DELETE", "{}")).status, 404);
+	for (const invalid of [lesson, `${lesson}?mode=all`, `${target}&mode=delete-nodes`, "/api/chats?mode=delete-nodes"]) {
+		assert.equal((await call(invalid, local, "DELETE")).status, 404);
+	}
+});
+
 test("key access still challenges browsers and accepts the current Study key", socketTest, async t => {
 	const { call, keyFile } = await fixture(t, sharedOrigin, false);
 	const refused = await call("/api/spaces");
@@ -114,6 +134,7 @@ test("key access still challenges browsers and accepts the current Study key", s
 	assert.equal((await call("/api/settings/appearance", { authorization, origin: sharedOrigin }, "PUT", "{}")).status, 404);
 	assert.equal((await call("/api/agent/health", { authorization })).status, 404);
 	assert.equal((await call("/api/agent/login", { authorization, origin: sharedOrigin }, "POST", "{}")).status, 404);
+	assert.equal((await call("/api/chats/chat_example?mode=delete-nodes", { authorization, origin: sharedOrigin }, "DELETE")).status, 404);
 });
 
 test("local Study refuses a public HTTPS origin", () => {
