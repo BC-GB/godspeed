@@ -1,5 +1,10 @@
 Written short to save tokens. Write to the user, and in UI, docs, commits and code comments, in full plain sentences.
 
+# Maintenance scope for this fork
+
+- Godspeed is the active study app. Standalone LearnHarness is retired. Review LearnHarness releases for useful changes to bring into Godspeed.
+- Read [Upstream maintenance](openspec/specs/upstream-maintenance/spec.md) before reviewing an update. The [Windows Study guide](deploy/isolated/README.md) describes the local browser, Tailscale access and ChatGPT connection.
+
 # Two repos: app and landing page
 
 - **This repo** (`bayshores/godspeed`, `/Users/seane/Code/learnharness`): app only.
