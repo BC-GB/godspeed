@@ -34,6 +34,7 @@ To add a row:
 | Delete a space | Edit space | `space-delete` | | learner | |
 | Progress | Progress | `nav-progress` | | learner | `space` |
 | Lessons on Progress | Progress | `lesson-record` | Progress | learner | `chat/:id` |
+| Resume the most recently used unfinished lesson and see where it stopped | Progress | `unfinished-key` | Progress, a lesson but no deadline | learner | |
 | Confidence against results | Progress | `overview-confidence` | | learner | |
 | The deadline after the next one, on the next deadline's card | Progress | `next-deadline-next` | Progress with a homework next | learner | |
 | Most needed topic | Progress | `most-needed` | | learner | |

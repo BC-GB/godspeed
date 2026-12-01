@@ -121,7 +121,7 @@ Routes:
 | `/new` | Study: start a study session |
 | `/settings` | Settings |
 | `/graph` | Graph |
-| `/space` | Progress: what to do (next deadline, unfinished lessons, path, Most needed) in a side column, and the teacher's note, the finished lessons, the facts and the confidence chart in the wide one |
+| `/space` | Progress puts Continue, the next deadline, the Path and Most needed in the side column. The teacher's note, finished lessons, facts and confidence chart fill the wider column. |
 | `/space/files`, `/space/deadlines` | The space's tabs |
 | `/space/plugin/:id` | A plugin's own tab in a space |
 | `/space/deadline/:id` | A deadline |

@@ -36,12 +36,14 @@ Lessons on files, the Document panel and homework sessions are in [7.2](07.2-les
 
 ### Unfinished lessons
 
-Each lesson row in the progress payload carries `step` (`{ done, total }`, the steps the lesson's step bar ticks, only when the lesson has a plan: a visited step, and the current one while the lesson waits at its topic's stop or ended there, `steps_done_lh`), `problems` (`{ done, total }` of a homework lesson's deadline's list or a lesson on files' first file's, only when one is listed; its blocks show instead of the steps), `unfinished` (set only when true) and `deadlineId` (the deadline it was started from). The server decides `unfinished` (`derive_progress::lesson_rows`, with `plan_finished` from `core::study::continue_study`), and Progress (the unfinished lessons in its side column, with the key that opens the newest in the card's head; the finished ones in its Lessons sheet, never both), Home's Unfinished block and the Study page's Continue row all read it. Each of a deadline's lessons is unfinished on its own. A lesson is unfinished when:
+Each lesson row in the progress payload includes `step` for a lesson with a plan, `problems` when a problem list is available, and `deadlineId` for a lesson started from a deadline. `step` and `problems` give the completed and total counts. The server's `derive_progress::lesson_rows` marks unfinished lessons and adds `stop` or `inTopic` when it knows where they stopped. Progress, Home and Study use the server's unfinished status. Each of a deadline's lessons has its own status. A lesson is unfinished in the following cases.
 
 1. It is a homework lesson, it is its deadline's latest homework lesson, the deadline is not done and not every problem is done. A deadline with no problems posted counts as not every problem done.
 2. It is a lesson on files with problems listed, and one is not done.
 3. It has a plan that has not reached its end, and either it is not at its last step in learning order or a stop is left to go on from.
 4. It has no plan and a question or problem waits for the learner, or nothing has been answered yet.
+
+On a space's Progress page, the Continue card puts the most recently used unfinished lesson first. It shows when the learner last worked on the lesson, where it stopped and any available progress counts. Older unfinished lessons sit beneath it. The card's action takes precedence over the deadline and Path actions. A deadline card omits a shortcut to the lesson already shown in Continue.
 
 ### The study agent
 
