@@ -30,7 +30,7 @@ export function useReplayOnChange(ref: RefObject<HTMLElement | null>, key: unkno
 
 /** Glides `el` into its place from `moved` points below it (negative: above it), where it would
  *  jump. Nothing under reduced motion, or for less than a point. */
-export function glideFrom(el: HTMLElement, moved: number): Animation | undefined {
+function glideFrom(el: HTMLElement, moved: number): Animation | undefined {
 	if (Math.abs(moved) < 1 || prefersReducedMotion() || typeof el.animate !== "function") return;
 	return el.animate([{ transform: `translateY(${moved}px)` }, { transform: "none" }], { duration: travelGlideMs(moved), easing: EASE_OUT });
 }
